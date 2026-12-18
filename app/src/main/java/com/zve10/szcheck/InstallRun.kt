@@ -1,0 +1,618 @@
+package com.zve10.szcheck
+
+import android.hardware.usb.UsbConstants
+import java.security.SecureRandom
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * End-to-end no-root (Shizuku + Android USB Host) inspector & installer for ZV-E10-Plugin.
+ *
+ * Flow:
+ *  1. (Install mode) Fetch & verify latest GitHub release plugin bytes (or reuse cache).
+ *  2. If camera is already 054c:0336, jump straight to 0336 USB permission & Senser auth (no Shizuku).
+ *  3. Otherwise authorize Shizuku, wait for 054c:0d95 (or 0336), safely eject SD card,
+ *     run INQUIRY + optional firmware query, and trigger SonySenserAuthDevice (0d95 -> 0336)
+ *     while STILL holding interface 0.
+ *  4. Wait for 054c:0336 on the same physical USB port, request Android USB permission,
+ *     claim interface 0, run second SonySenserAuthDevice (with 0336 keys), verify health.
+ *  5. Inspect mode: read firmware/state and report without modifying the camera.
+ *     Install mode: run preflight, enter INST_READY and wait up to 10 minutes for the user
+ *     to confirm the one-time nonce token, then write + verify with retries disabled.
+ */
+internal class InstallRun(
+    private val inspectOnly: Boolean,
+    private val bridge: Bridge,
+    private val mscPort: Port,
+    private val senserPort: SenserPort,
+    private val local: () -> List<LocalVolume>,
+    private val listen: (Target) -> Notices,
+    private val loadPlugin: suspend ((String) -> Unit) -> PluginDownload,
+    private val keys: SenserKeys,
+    private val payload: ByteArray,
+    private val catalog: VersionCatalog,
+    private val suFound: Boolean = false,
+    private val front: () -> Boolean,
+    private val clock: () -> Long,
+    private val pause: suspend (Long) -> Unit,
+    private val onFinish: (uncertain: Boolean, installed: PluginRelease?) -> Unit = { _, _ -> },
+    private val emit: (CheckUi) -> Unit
+) {
+    private val start = clock()
+    private val rng = SecureRandom()
+    private var ui = CheckUi(
+        mode = InstallMode.SHIZUKU,
+        install = true,
+        inspectOnly = inspectOnly,
+        phase = Phase.SHIZUKU,
+        title = "正在检查 Shizuku 权限",
+        detail = ""
+    )
+    private var confirmation: CompletableDeferred<String?>? = null
+    private var writing = false
+    private var bridgeUsed = false
+
+    fun confirm(token: String) {
+        confirmation?.complete(token)
+    }
+
+    fun decline() {
+        confirmation?.complete(null)
+    }
+
+    private fun log(message: String) {
+        ui = ui.copy(logs = (ui.logs + "+${clock() - start} ms  $message").takeLast(200))
+        emit(ui)
+    }
+
+    private fun show(phase: Phase, title: String, detail: String) {
+        ui = ui.copy(phase = phase, title = title, detail = detail)
+        emit(ui)
+        log(title)
+    }
+
+    private fun foreground() {
+        if (!front()) throw LinkError("已离开前台，停止 USB 访问", "为避免中断或误操作，请保持应用在前台。")
+    }
+
+    private suspend fun resume(maxMs: Long = 10000L) {
+        val end = clock() + maxMs
+        while (!front() && clock() < end) {
+            currentCoroutineContext().ensureActive()
+            pause(150)
+        }
+        foreground()
+    }
+
+    private fun sameMsc(node: Node) {
+        if (mscPort.devices().singleOrNull() != node || !mscPort.granted(node)) {
+            throw LinkError("USB 设备或授权已变化")
+        }
+    }
+
+    private fun sameService(node: Node) {
+        if (senserPort.singleTarget() != node) {
+            throw LinkError("0336 设备已断开或发生变化")
+        }
+        if (!senserPort.granted(node)) {
+            throw LinkError("0336 的 Android 授权已失效")
+        }
+    }
+
+    private suspend fun requestUsbPermission(
+        node: Node,
+        granted: () -> Boolean,
+        request: () -> Ticket,
+        stillPresent: () -> Boolean,
+        title: String,
+        detail: String
+    ) {
+        resume()
+        if (granted()) {
+            log("${node.code} · Android USB 权限已授予")
+            return
+        }
+        show(if (node.pid == SERVICE) Phase.INST_SVC_AUTH else Phase.USB, title, detail)
+        val end = clock() + 60000L
+        request().use { ticket ->
+            var answeredAt: Long? = null
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                if (!stillPresent()) throw LinkError("等待授权期间 USB 设备已断开")
+                if (clock() >= end) throw LinkError("USB 授权超时", "请检查系统 USB 弹窗后重试。")
+                if (granted()) break
+                if (ticket.answered) {
+                    val t = answeredAt ?: clock().also { answeredAt = it }
+                    if (clock() - t >= 900L) throw LinkError("Android 未授予 USB 访问权限", "未打开设备，不会重复弹窗。")
+                }
+                pause(120)
+            }
+        }
+        resume()
+        if (!stillPresent() || !granted()) throw LinkError("授权后 USB 设备或权限发生变化")
+        log("${node.code} · 已取得 Android USB 权限")
+    }
+
+    private suspend fun identifyVolume(node: Node): Target {
+        val end = clock() + 17000L
+        var last: Diagnosis? = null
+        var seen = 0
+        while (clock() < end) {
+            foreground()
+            sameMsc(node)
+            val listing = bridge.listing()
+            val volumes = local()
+            val report = Pairing.diagnose(listing, volumes)
+            if (report != last && seen++ < 10) {
+                log(report.line)
+            }
+            last = report
+            if (volumes.size > 1 || Pairing.rows(listing).size > 1) {
+                throw LinkError(report.reason, report.guidance)
+            }
+            if (Pairing.unsupportedMountedId(listing, volumes)) {
+                throw LinkError("系统卷标识格式未识别", "未请求弹出，请复制日志。")
+            }
+            Pairing.candidate(listing, volumes)?.let { return it }
+            pause(450)
+        }
+        last?.let {
+            log("匹配超时 · ${it.line}")
+            throw LinkError(it.reason, it.guidance)
+        }
+        throw LinkError("等待读取相机存储超时", "请确认相机内已插入 SD 卡，且 USB 连接模式为「大容量存储」。")
+    }
+
+    private suspend fun waitIdle(node: Node, target: Target, watch: Notices) {
+        val window = IoWindow()
+        val begin = clock()
+        val end = begin + IoWindow.LIMIT_MS
+        var lastDisplay = -1L
+        fun guard() {
+            foreground()
+            sameMsc(node)
+            if (watch.notice != Notice.NONE || !Pairing.pinned(target, local())) {
+                throw LinkError("存储状态已变化，已取消自动弹出")
+            }
+        }
+        while (clock() < end) {
+            currentCoroutineContext().ensureActive()
+            guard()
+            val ready = window.observe(bridge.counters(target), clock())
+            val left = ((end - clock() + 999) / 1000).coerceAtLeast(0L)
+            if (left != lastDisplay) {
+                lastDisplay = left
+                ui = ui.copy(
+                    title = "等待存储空闲 · 最多再等 $left 秒",
+                    detail = "${window.current}。保持前台和接线，空闲后会自动弹出并切换服务模式。"
+                )
+                emit(ui)
+            }
+            if (ready && clock() < end) {
+                guard()
+                bridge.bindDisk(node, target)
+                guard()
+                if (!Pairing.unchanged(target, bridge.listing(), local())) {
+                    throw LinkError("最终核对时存储卷已变化，未弹出")
+                }
+                if (window.observe(bridge.counters(target), clock(), confirming = true)) {
+                    log("空闲复核通过 · ${window.summary()}")
+                    return
+                }
+            }
+            pause(minOf(480L, (end - clock()).coerceAtLeast(1L)))
+        }
+        throw LinkError("60 秒内未确认连续空闲", "请关闭访问相机的文件管理器或相册后重试。")
+    }
+
+    private suspend fun verifyEject(node: Node, target: Target, watch: Notices, link: ProbeLink) {
+        val end = clock() + 12000L
+        while (watch.notice != Notice.COMPLETE && clock() < end) {
+            if (watch.notice == Notice.INVALID) throw LinkError("收到非预期的存储事件")
+            sameMsc(node)
+            pause(120)
+        }
+        if (watch.notice != Notice.COMPLETE) throw LinkError("未收到同一卷的完整弹出通知")
+        log("收到同一卷 EJECT → UNMOUNTED")
+        repeat(2) {
+            pause(650)
+            if (!Pairing.gone(target, bridge.listing(), local()) || watch.notice != Notice.COMPLETE) {
+                throw LinkError("弹出后的两处存储状态不一致")
+            }
+            sameMsc(node)
+            bridge.checkSession()
+        }
+        foreground()
+        if (!link.descriptorOk()) throw LinkError("弹出后原 USB 连接描述符已变化")
+    }
+
+    private suspend fun switchFromMsc(node: Node): String? {
+        requestUsbPermission(
+            node = node,
+            granted = { mscPort.granted(node) },
+            request = { mscPort.request(node) },
+            stillPresent = { mscPort.devices().singleOrNull() == node },
+            title = "正在核对相机 · ${node.code}",
+            detail = "若 Android 请求 USB 访问权限，请点允许。"
+        )
+        sameMsc(node)
+        mscPort.inspect(node, ::log)
+        val origin = runCatching { bridge.portLocation(node) }.getOrNull()
+        if (origin != null) log("已记录 0d95 物理端口 · $origin")
+
+        show(Phase.VOLUME, "正在识别存储并等待读写停止", "保持前台和接线，空闲后将安全弹出并切换到服务模式。")
+        val target = identifyVolume(node)
+        log("已匹配唯一新增存储卷")
+
+        var mscInfo: CameraInfo? = null
+        mscPort.openProbe(node).use { link ->
+            listen(target).use { watch ->
+                bridge.bindDisk(node, target)
+                sameMsc(node)
+                foreground()
+                if (link.driver() != "usb-storage") throw LinkError("无法确认原 USB 存储驱动，未请求弹出")
+                waitIdle(node, target, watch)
+                bridge.eject(target) {
+                    foreground()
+                    sameMsc(node)
+                    if (link.driver() != "usb-storage") throw LinkError("弹出前原驱动发生变化")
+                    if (watch.notice != Notice.NONE || !Pairing.pinned(target, local())) {
+                        throw LinkError("最终核对时卷已变化")
+                    }
+                    show(Phase.EJECT, "正在安全弹出相机存储", "保持接线，等待系统完成。")
+                }
+                show(Phase.VERIFY, "正在复核弹出结果", "核对卸载通知、挂载状态与 USB 授权。")
+                verifyEject(node, target, watch, link)
+                show(Phase.INST_SWITCH, "正在切换相机到服务模式（0336）", "保持原线不动。切换时设备短暂消失属正常现象，请勿拔线。")
+                mscInfo = runInquiryAndSwitch(
+                    link = link,
+                    expectedDriver = "usb-storage",
+                    guard = { held ->
+                        if (!front()) throw LinkError("切换期间已离开前台")
+                        if (held) {
+                            val vols = local()
+                            val ev = watch.notice
+                            val removed = ev == Notice.REMOVED && vols.isEmpty()
+                            if (!Pairing.localGone(target, vols) || (ev != Notice.COMPLETE && !removed)) {
+                                throw LinkError("切换前存储状态已变化")
+                            }
+                        } else {
+                            sameMsc(node)
+                            bridge.checkSession()
+                        }
+                    },
+                    log = ::log
+                )
+            }
+        }
+        mscInfo?.let {
+            ui = ui.copy(camera = it)
+            if (it.firmware !in setOf("2.02", "2.03") && !inspectOnly) {
+                log("提示：MSC 读取固件为 ${it.firmware}，进入服务模式后将再次以 /version.txt 核验")
+            }
+        }
+        return origin
+    }
+
+    private suspend fun waitForService(origin: String?): Node {
+        show(Phase.INST_SVC_WAIT, "等待服务模式设备（0336）", "保持原线不动，等待相机重枚举。")
+        val end = clock() + 35000L
+        var sawGone = false
+        while (clock() < end) {
+            currentCoroutineContext().ensureActive()
+            foreground()
+            val current = try {
+                senserPort.singleTarget()
+            } catch (_: LinkError) {
+                null
+            }
+            if (current == null) {
+                if (!sawGone) {
+                    sawGone = true
+                    log("原 0d95 已离线，等待 0336 重新枚举")
+                }
+            } else if (current.pid == SERVICE) {
+                if (origin != null && bridgeUsed) {
+                    val loc = runCatching { bridge.portLocation(current) }.getOrNull()
+                    if (loc != null && loc != origin) {
+                        throw LinkError("切换期间物理 USB 端口发生变化", "原端口 $origin，新端口 $loc，已停止。")
+                    }
+                    if (loc != null) log("0336 与原 0d95 物理端口一致 · $loc")
+                }
+                log("已发现服务模式设备 · ${current.code} (${current.path})")
+                return current
+            }
+            pause(150)
+        }
+        throw LinkError("等待 0336 服务模式超时", "请保持电量充足，断开后重启相机并重试。")
+    }
+
+    private suspend fun waitForUserConfirmation(
+        node: Node,
+        handle: SenserHandle,
+        cam: CamSession,
+        state: CameraPluginState,
+        label: String,
+        release: PluginRelease
+    ): Boolean {
+        val token = ByteArray(16).also { rng.nextBytes(it) }
+            .joinToString("") { "%02x".format(Locale.ROOT, it) }
+        val deferred = CompletableDeferred<String?>()
+        confirmation = deferred
+        val deadline = clock() + 600_000L // 10 minutes
+        val same = state.target == "file" && state.configured == true &&
+            state.sha256.isNotBlank() && state.sha256 == release.sha256
+        ui = ui.copy(
+            phase = Phase.INST_READY,
+            title = if (same) "插件已是本次版本" else "核对版本并确认安装",
+            detail = "请核对相机固件与插件版本。确认窗口 10 分钟，超时将自动结束连接。",
+            pluginState = state,
+            preInstallLabel = label,
+            pluginLabel = label,
+            targetRelease = release,
+            confirmToken = token,
+            confirmSeconds = 600
+        )
+        emit(ui)
+        log("预检通过，等待用户确认（最长 10 分钟）")
+        try {
+            var lastSec = 600
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val leftMs = deadline - clock()
+                if (leftMs <= 0L) {
+                    throw LinkError("等待确认已到期，未开始写入")
+                }
+                if (!front()) {
+                    // Keep checking USB presence; if user returns within timeout, they can still confirm.
+                }
+                sameService(node)
+                val sec = ((leftMs + 999) / 1000).toInt()
+                if (sec != lastSec) {
+                    lastSec = sec
+                    ui = ui.copy(confirmSeconds = sec)
+                    emit(ui)
+                }
+                val answer = withTimeoutOrNull(minOf(1000L, leftMs)) { deferred.await() }
+                if (deferred.isCompleted) {
+                    if (answer == null) {
+                        log("用户选择结束连接，不安装")
+                        return false
+                    }
+                    if (answer != token || clock() >= deadline) {
+                        throw LinkError("确认令牌已过期或不匹配，未开始写入")
+                    }
+                    foreground()
+                    sameService(node)
+                    if (!handle.descriptorOk() || !cam.health()) {
+                        throw LinkError("原 0336 连接未通过确认前复核，未开始写入")
+                    }
+                    return true
+                }
+            }
+        } finally {
+            confirmation = null
+        }
+    }
+
+    suspend fun run() {
+        try {
+            if (!senserPort.supported()) throw LinkError("手机未报告 USB Host 支持")
+
+            // 1. Check if 0336 is already attached; otherwise check Shizuku FIRST before downloading.
+            val existing = runCatching { senserPort.singleTarget() }.getOrNull()
+            val alreadyService = existing?.pid == SERVICE
+            if (alreadyService) {
+                log("检测到相机已处于 0336 服务模式，跳过 Shizuku 弹出")
+            } else {
+                show(Phase.SHIZUKU, "正在检查 Shizuku 权限", "暂时不要接线。首次使用请允许 Shizuku 授权。")
+                if (existing != null || senserPort.allCount() > 0) {
+                    throw LinkError(
+                        "请先在未接线时开始",
+                        "若相机已连接（大容量存储模式），请先在系统安全弹出并断线，再点击开始。"
+                    )
+                }
+                foreground()
+                val uid = bridge.authorize(::log)
+                bridgeUsed = true
+                ui = ui.copy(uid = uid)
+                resume()
+                bridge.prepareDisks()
+                foreground()
+                if (!Pairing.empty(bridge.listing(), local()) || senserPort.allCount() > 0) {
+                    throw LinkError("接线前已检测到 USB 设备或外接存储", "请先安全弹出已有外接存储，只连接这台相机。")
+                }
+            }
+
+            // 2. Fetch / verify latest plugin (install mode only)
+            var download: PluginDownload? = null
+            if (!inspectOnly) {
+                show(Phase.INST_PLUGIN, "正在检查最新插件", "暂时不要接线。若本地已有同版本且 SHA-256 一致，将直接使用缓存。")
+                val dl = loadPlugin { status ->
+                    ui = ui.copy(phonePlugin = status)
+                    emit(ui)
+                }
+                download = dl
+                val status = "手机插件缓存 · ${dl.release.label} · ${dl.source.label} · 校验通过"
+                ui = ui.copy(phonePlugin = status, targetRelease = dl.release)
+                log(status)
+            }
+
+            // 3. Connect camera (or use already-attached 0336)
+            val svcNode: Node = if (alreadyService) {
+                existing!!
+            } else {
+                show(
+                    Phase.CONNECT,
+                    "现在可以连接相机",
+                    "保持插卡，相机设为「大容量存储」并开机，连接 OTG 数据线。勿打开卡内文件。"
+                )
+                val end = clock() + 120_000L
+                var attached: Node? = null
+                while (clock() < end) {
+                    currentCoroutineContext().ensureActive()
+                    foreground()
+                    val found = senserPort.singleTarget()
+                    if (found != null) {
+                        attached = found
+                        break
+                    }
+                    pause(180)
+                }
+                val node = attached ?: throw LinkError("等待相机连接超时", "请检查 OTG 数据线、相机供电和大容量存储设置。")
+                if (node.pid == SERVICE) {
+                    log("直接接入了 0336 服务模式")
+                    node
+                } else {
+                    val origin = switchFromMsc(node)
+                    waitForService(origin)
+                }
+            }
+
+            // Acquire 0336 Android USB permission
+            requestUsbPermission(
+                node = svcNode,
+                granted = { senserPort.granted(svcNode) },
+                request = { senserPort.request(svcNode) },
+                stillPresent = { senserPort.singleTarget() == svcNode },
+                title = "等待 0336 的 Android USB 授权",
+                detail = "请核对系统弹窗中的应用与设备，点「允许」后保持前台，不需要拔线。"
+            )
+
+            senserPort.openService(svcNode, ::log).use { handle ->
+                foreground()
+                sameService(svcNode)
+                if (!handle.descriptorOk()) throw LinkError("0336 描述符复核失败")
+
+                val ordinary = handle.claim(false)
+                if (!ordinary) {
+                    if (handle.interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE && local().isNotEmpty()) {
+                        throw LinkError("0336 接口被存储驱动占用且存在挂载卷", "未强制接管，请安全弹出后重试。")
+                    }
+                    log("0336 普通申请未取得接口，尝试强制接管（当前驱动：${handle.driver()}）")
+                    if (!handle.claim(true)) throw LinkError("无法取得 0336 USB 接口", "可能被系统或其他应用占用。")
+                }
+                log("0336 接口 0 已占用 · 驱动 ${handle.driver()}")
+                pause(700)
+
+                val guard: () -> Unit = {
+                    if (!front()) throw LinkError("操作期间已离开前台，已停止")
+                    sameService(svcNode)
+                }
+                val transport = handle.transport(guard)
+                val auth = SenserAuth(transport)
+                show(Phase.INST_SENSER_AUTH, "正在执行 0336 服务模式认证", "正在与相机完成 Sony-PMCA-RE 三轮握手，请保持接线。")
+                auth.start()
+                auth.authenticate(SERVICE, keys, ::log)
+                log("0336 服务模式认证通过")
+
+                val channel = SenserChannel(transport, SERVICE)
+                val cam = CamSession(auth, channel, payload, clock = clock, sleepMs = Thread::sleep, log = ::log)
+                try {
+                    if (!cam.health()) throw LinkError("0336 服务通道健康检查未通过")
+                    log("0336 服务通道健康检查通过")
+
+                    val checkLink: () -> Unit = {
+                        guard()
+                        if (!handle.descriptorOk()) throw LinkError("原 0336 连接描述符变化")
+                    }
+
+                    if (inspectOnly) {
+                        show(Phase.INST_PRECHECK, "正在检查相机插件与启动配置", "只读检查，不会修改相机文件或设置。")
+                        val state = PluginInstaller.inspectState(cam, checkLink, ::log)
+                        val label = catalog.describe(state, null)
+                        ui = ui.copy(
+                            camera = CameraInfo("ZV-E10", state.firmware),
+                            pluginState = state,
+                            pluginLabel = label
+                        )
+                        log("检查完成 · $label")
+                        show(
+                            Phase.PASSED,
+                            label,
+                            "${state.summary}\n\n已发送结束指令并释放 USB。未改动相机文件。"
+                        )
+                        onFinish(false, null)
+                    } else {
+                        val dl = checkNotNull(download)
+                        show(Phase.INST_PRECHECK, "正在预检固件、启动设置与插件状态", "请保持接线与前台。")
+                        val preflight = PluginInstaller.preflight(cam, checkLink, ::log)
+                        val label = catalog.describe(preflight.state, dl.release)
+                        ui = ui.copy(camera = CameraInfo("ZV-E10", preflight.state.firmware))
+                        val proceed = waitForUserConfirmation(svcNode, handle, cam, preflight.state, label, dl.release)
+                        if (!proceed) {
+                            val advice = FailureGuide.build(InstallMode.SHIZUKU, Phase.INST_READY, "已结束连接，未安装", "", false, false, suFound)
+                            ui = ui.copy(advice = advice)
+                            show(Phase.STOPPED, "已结束连接，未安装", "未改动相机文件或启动设置。")
+                            onFinish(false, null)
+                        } else {
+                            if (sha256Hex(dl.bytes) != dl.release.sha256) {
+                                throw LinkError("插件摘要变化，已停止写入")
+                            }
+                            writing = true
+                            cam.writing = true
+                            PluginInstaller.install(
+                                cam = cam,
+                                blob = dl.bytes,
+                                expectedSha = dl.release.sha256,
+                                method = preflight.method,
+                                check = checkLink,
+                                onStage = { p, t, d -> show(p, t, d) },
+                                log = ::log
+                            )
+                            ui = ui.copy(
+                                pluginLabel = "已安装 · ${dl.release.label}",
+                                pluginState = preflight.state.copy(
+                                    target = "file",
+                                    sha256 = dl.release.sha256,
+                                    configured = true,
+                                    dmode = "3p",
+                                    preloadState = "匹配"
+                                )
+                            )
+                            show(
+                                Phase.PASSED,
+                                "安装校验通过 · ${dl.release.tag}",
+                                "已写入 ${dl.release.label} 并通过最终校验。\n" +
+                                    "若手机重新挂载了相机存储，请先在手机安全弹出；等存取灯熄灭后断开连接，相机关机并取出电池至少 5 秒完成冷启动；开机后在拍摄界面按 C1 查看菜单。"
+                            )
+                            onFinish(false, dl.release)
+                        }
+                    }
+                } finally {
+                    cam.stop()
+                    log("已发送 StopSenser 结束服务会话")
+                }
+            }
+            log("0336 USB 连接已关闭")
+        } catch (e: CancellationException) {
+            onFinish(writing, null)
+            throw e
+        } catch (e: LinkError) {
+            val advice = FailureGuide.build(InstallMode.SHIZUKU, ui.phase, e.title, e.guidance, writing, false, suFound)
+            ui = ui.copy(uncertain = writing, advice = advice)
+            val detail = if (writing) {
+                "${e.guidance}\n⚠️ 确认写入后发生中断，结果待核实。请勿立即重刷，先保持供电并复制日志，随后使用「仅检查相机插件状态」核对。"
+            } else {
+                e.guidance
+            }
+            show(Phase.STOPPED, e.title, detail)
+            onFinish(writing, null)
+        } catch (e: Exception) {
+            val msg = "${e.javaClass.simpleName}: ${e.message ?: "未知错误"}"
+            val advice = FailureGuide.build(InstallMode.SHIZUKU, ui.phase, "操作中断", msg, writing, false, suFound)
+            ui = ui.copy(uncertain = writing, advice = advice)
+            val detail = if (writing) {
+                "确认写入后发生异常（${e.javaClass.simpleName}），结果待核实。请勿立即重刷，复制日志后先用「仅检查相机插件状态」核对。"
+            } else {
+                "操作中断（$msg）。请复制日志。"
+            }
+            show(Phase.STOPPED, "操作中断", detail)
+            onFinish(writing, null)
+        }
+    }
+}

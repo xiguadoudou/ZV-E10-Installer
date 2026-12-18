@@ -1,0 +1,452 @@
+package com.zve10.szcheck
+
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.hardware.usb.UsbManager
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import rikka.shizuku.Shizuku
+
+class MainActivity : ComponentActivity() {
+    private val model: CheckModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val state by model.state.collectAsState()
+            CheckScreen(
+                state = state,
+                onSelectMode = model::selectMode,
+                onRefreshEnv = model::refreshEnv,
+                onOpenShizuku = ::openShizuku,
+                onInstall = { model.start(false) },
+                onInspect = { model.start(true) },
+                onConfirmInstall = model::confirmInstall,
+                onDeclineInstall = model::declineInstall,
+                onStop = model::stop,
+                onHome = model::home,
+                onRestoreUsb = model::restoreUsbRules,
+                onClearPending = model::clearPendingReview,
+                onCopy = {
+                    val report = state.reportText()
+                    getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
+                        ClipData.newPlainText("ZV-E10", report)
+                    )
+                    if (Build.VERSION.SDK_INT < 33) {
+                        Toast.makeText(this, "日志已复制", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
+        }
+    }
+
+    private fun openShizuku() {
+        runCatching {
+            val intent = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+            startActivity(requireNotNull(intent))
+        }.onFailure {
+            Toast.makeText(this, "未找到 Shizuku，请先安装并启动。", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        model.visibility(true)
+        model.refreshEnv()
+    }
+
+    override fun onPause() {
+        model.visibility(false)
+        super.onPause()
+    }
+}
+
+class CheckModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = app.getSharedPreferences("installer_state", Context.MODE_PRIVATE)
+    private val lock = Any()
+    private val ui = MutableStateFlow(
+        CheckUi(
+            pendingReview = prefs.getBoolean("pending_review", false),
+            restoreNeeded = prefs.getBoolean("restore_needed", false)
+        )
+    )
+    val state = ui.asStateFlow()
+
+    private var generation = 0
+    private var job: Job? = null
+    private var resultJob: Job? = null
+    private var activeShizuku: InstallRun? = null
+    private var activeRoot: RootRun? = null
+    private var observer = ResultObserver()
+    @Volatile private var inFront = false
+
+    init {
+        refreshEnv()
+    }
+
+    fun visibility(visible: Boolean) {
+        synchronized(lock) {
+            inFront = visible
+            if (visible) observeResult(generation) else {
+                resultJob?.cancel()
+                resultJob = null
+            }
+        }
+    }
+
+    fun selectMode(mode: InstallMode) {
+        synchronized(lock) {
+            if (ui.value.running) return
+            ui.value = ui.value.copy(mode = mode)
+        }
+    }
+
+    fun refreshEnv() {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val shizuku = probeShizuku(app)
+            val su = RootShell.isSuPresent()
+            val arm64 = "arm64-v8a" in Build.SUPPORTED_ABIS
+            val usbHost = app.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
+            val camPid = runCatching {
+                val mgr = app.getSystemService(UsbManager::class.java)
+                mgr?.deviceList?.values?.singleOrNull { it.vendorId == SONY && it.productId in setOf(MSC, SERVICE) }?.productId
+            }.getOrNull()
+            val env = EnvStatus(shizuku, su, arm64, usbHost, camPid)
+            synchronized(lock) {
+                ui.value = ui.value.copy(env = env)
+            }
+        }
+    }
+
+    private fun probeShizuku(app: Application): ShizukuState {
+        return try {
+            val installed = runCatching {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    app.packageManager.getPackageInfo("moe.shizuku.privileged.api", PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    app.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
+                }
+                true
+            }.getOrDefault(false)
+            if (!installed) return ShizukuState.NOT_INSTALLED
+            if (!Shizuku.pingBinder()) return ShizukuState.NOT_RUNNING
+            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                return ShizukuState.NEEDS_PERMISSION
+            }
+            if (Shizuku.getUid() == 0) ShizukuState.READY_ROOT else ShizukuState.READY_ADB
+        } catch (_: Throwable) {
+            ShizukuState.NOT_RUNNING
+        }
+    }
+
+    private fun observeResult(id: Int) {
+        if (!inFront || ui.value.storageLine == null || ui.value.running || resultJob != null) return
+        val app = getApplication<Application>()
+        resultJob = viewModelScope.launch(Dispatchers.IO) {
+            var ticks = 0
+            while (true) {
+                val usb = observeUsb(app)
+                val text = storageAdvice(runCatching { volumes(app) }.getOrNull())
+                synchronized(lock) {
+                    if (id != generation || !inFront || ui.value.running || !isActive) return@launch
+                    ui.value = observer.sample(ui.value, usb, text)
+                }
+                delay(if (ticks++ < 15) 600L else 2500L)
+            }
+        }
+    }
+
+    private fun saveFlags(uncertain: Boolean, restoreNeeded: Boolean, inspectOnly: Boolean) {
+        val edit = prefs.edit().putBoolean("restore_needed", restoreNeeded)
+        if (!inspectOnly) {
+            edit.putBoolean("pending_review", uncertain)
+        }
+        edit.apply()
+        synchronized(lock) {
+            ui.value = ui.value.copy(
+                restoreNeeded = restoreNeeded,
+                pendingReview = if (inspectOnly) ui.value.pendingReview else uncertain
+            )
+        }
+    }
+
+    fun clearPendingReview() {
+        prefs.edit().putBoolean("pending_review", false).apply()
+        synchronized(lock) {
+            if (!ui.value.running) {
+                ui.value = ui.value.copy(pendingReview = false, uncertain = false)
+            }
+        }
+    }
+
+    fun restoreUsbRules() {
+        synchronized(lock) {
+            if (ui.value.running || job?.isCompleted == false) return
+            val id = ++generation
+            resultJob?.cancel()
+            resultJob = null
+            val app = getApplication<Application>()
+            val prefix = "ZV-E10 插件安装器 ${BuildConfig.VERSION_NAME} · 恢复手机 USB 设置"
+            ui.value = CheckUi(
+                mode = InstallMode.ROOT,
+                install = true,
+                env = ui.value.env,
+                pendingReview = ui.value.pendingReview,
+                restoreNeeded = ui.value.restoreNeeded,
+                phase = Phase.ROOT_PREPARE,
+                title = "正在核对并恢复手机 USB 设置",
+                detail = "请允许 Root 授权并等待完成。",
+                logs = listOf(prefix)
+            )
+            job = viewModelScope.launch(Dispatchers.IO) {
+                val logs = mutableListOf(prefix)
+                fun append(line: String) {
+                    logs.add(line)
+                    synchronized(lock) {
+                        if (id == generation) ui.value = ui.value.copy(logs = logs.toList())
+                    }
+                }
+                try {
+                    val ok = RootRuntimeManager(app).restoreUsbRules(::append)
+                    if (ok) {
+                        prefs.edit().putBoolean("restore_needed", false).apply()
+                        synchronized(lock) {
+                            if (id == generation) {
+                                ui.value = ui.value.copy(
+                                    phase = Phase.PASSED,
+                                    restoreNeeded = false,
+                                    title = "手机 USB 设置已恢复",
+                                    detail = "已核对并恢复原有的 usb_storage 忽略规则。",
+                                    advice = null
+                                )
+                            }
+                        }
+                    } else {
+                        val adv = FailureGuide.build(InstallMode.ROOT, Phase.ROOT_PREPARE, "恢复未完成", "", false, true, true)
+                        synchronized(lock) {
+                            if (id == generation) {
+                                ui.value = ui.value.copy(
+                                    phase = Phase.STOPPED,
+                                    title = "未能确认 USB 设置已恢复",
+                                    detail = "请复制日志并重启手机。",
+                                    advice = adv
+                                )
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    val msg = e.message ?: e.javaClass.simpleName
+                    append("❌ $msg")
+                    val adv = FailureGuide.build(InstallMode.ROOT, Phase.ROOT_AUTH, msg, "", false, false, true)
+                    synchronized(lock) {
+                        if (id == generation) {
+                            ui.value = ui.value.copy(
+                                phase = Phase.STOPPED,
+                                title = "恢复失败",
+                                detail = msg,
+                                advice = adv
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun home() {
+        synchronized(lock) {
+            if (ui.value.running) return
+            generation++
+            resultJob?.cancel()
+            resultJob = null
+            ui.value = CheckUi(
+                mode = ui.value.mode,
+                env = ui.value.env,
+                pendingReview = prefs.getBoolean("pending_review", false),
+                restoreNeeded = prefs.getBoolean("restore_needed", false)
+            )
+        }
+        refreshEnv()
+    }
+
+    fun start(inspectOnly: Boolean) {
+        synchronized(lock) {
+            if (!inFront || ui.value.running || job?.isCompleted == false) return
+            if (ui.value.restoreNeeded) return
+            if (!inspectOnly && ui.value.pendingReview) return
+            val id = ++generation
+            resultJob?.cancel()
+            resultJob = null
+            observer = ResultObserver()
+            val app = getApplication<Application>()
+            val mode = ui.value.mode
+            val env = ui.value.env
+            val modeLabel = if (inspectOnly) "仅检查插件状态" else "插件安装"
+            val engineLabel = if (mode == InstallMode.SHIZUKU) "Shizuku" else "Root-1.3.3"
+            val prefix = "ZV-E10 插件安装器 ${BuildConfig.VERSION_NAME} · $engineLabel · $modeLabel · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}"
+            val front = { synchronized(lock) { inFront && id == generation } }
+
+            ui.value = CheckUi(
+                mode = mode,
+                env = env,
+                install = true,
+                inspectOnly = inspectOnly,
+                pendingReview = ui.value.pendingReview,
+                restoreNeeded = ui.value.restoreNeeded,
+                phase = if (mode == InstallMode.SHIZUKU) Phase.SHIZUKU else Phase.ROOT_AUTH,
+                title = if (mode == InstallMode.SHIZUKU) "正在检查 Shizuku 权限" else "正在检测 Root 权限",
+                logs = listOf(prefix)
+            )
+
+            job = viewModelScope.launch(Dispatchers.IO) {
+                val catalog = VersionCatalog.load(app)
+                if (mode == InstallMode.SHIZUKU) {
+                    val keys = SenserKeys.load(app)
+                    val payload = CamSession.loadPayload(app)
+                    val runner = InstallRun(
+                        inspectOnly = inspectOnly,
+                        bridge = PhoneBridge(),
+                        mscPort = AndroidPort(app, foreground = front),
+                        senserPort = AndroidSenserPort(app, foreground = front),
+                        local = { volumes(app) },
+                        listen = { DriveWatch.start(app, it) },
+                        loadPlugin = { report -> downloadPhonePlugin(app, report) },
+                        keys = keys,
+                        payload = payload,
+                        catalog = catalog,
+                        suFound = env.suFound,
+                        front = front,
+                        clock = SystemClock::elapsedRealtime,
+                        pause = { delay(it) },
+                        onFinish = { uncertain, _ ->
+                            saveFlags(uncertain, prefs.getBoolean("restore_needed", false), inspectOnly)
+                        },
+                        emit = { next ->
+                            synchronized(lock) {
+                                if (id == generation) {
+                                    val advice = if (next.running) null else storageAdvice(runCatching { volumes(app) }.getOrNull())
+                                    ui.value = next.copy(
+                                        env = ui.value.env,
+                                        pendingReview = if (inspectOnly) ui.value.pendingReview else next.uncertain,
+                                        logs = listOf(prefix) + next.logs,
+                                        storageLine = advice
+                                    )
+                                    if (advice != null) observeResult(id)
+                                }
+                            }
+                        }
+                    )
+                    synchronized(lock) {
+                        if (id != generation) return@launch
+                        activeShizuku = runner
+                    }
+                    try {
+                        runner.run()
+                    } finally {
+                        synchronized(lock) { if (activeShizuku === runner) activeShizuku = null }
+                    }
+                } else {
+                    val runner = RootRun(
+                        inspectOnly = inspectOnly,
+                        runtime = RootRuntimeManager(app),
+                        loadPlugin = { report -> downloadPhonePlugin(app, report) },
+                        catalog = catalog,
+                        clock = SystemClock::elapsedRealtime,
+                        onSessionStart = {
+                            prefs.edit().putBoolean("restore_needed", true).apply()
+                        },
+                        onSessionEnd = { uncertain, restoreNeeded, _ ->
+                            saveFlags(uncertain, restoreNeeded, inspectOnly)
+                        },
+                        emit = { next ->
+                            synchronized(lock) {
+                                if (id == generation) {
+                                    val advice = if (next.running) null else storageAdvice(runCatching { volumes(app) }.getOrNull())
+                                    ui.value = next.copy(
+                                        env = ui.value.env,
+                                        pendingReview = if (inspectOnly) ui.value.pendingReview else next.uncertain,
+                                        logs = listOf(prefix) + next.logs,
+                                        storageLine = advice
+                                    )
+                                    if (advice != null) observeResult(id)
+                                }
+                            }
+                        }
+                    )
+                    synchronized(lock) {
+                        if (id != generation) return@launch
+                        activeRoot = runner
+                    }
+                    try {
+                        runner.run()
+                    } finally {
+                        synchronized(lock) { if (activeRoot === runner) activeRoot = null }
+                    }
+                }
+            }.also { task ->
+                task.invokeOnCompletion { cause ->
+                    synchronized(lock) {
+                        if (cause != null && generation == id && ui.value.running) {
+                            val msg = "操作已取消。若手机仍显示外接存储，等读写结束并安全弹出后再断线。"
+                            val adv = FailureGuide.build(mode, ui.value.phase, "已停止", msg, ui.value.uncertain, ui.value.restoreNeeded, env.suFound)
+                            ui.value = ui.value.copy(
+                                phase = Phase.STOPPED, title = "已停止", detail = msg,
+                                advice = adv, logs = ui.value.logs + msg
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun confirmInstall() {
+        synchronized(lock) {
+            val token = ui.value.confirmToken ?: return
+            activeShizuku?.confirm(token)
+            activeRoot?.confirm(token)
+        }
+    }
+
+    fun declineInstall() {
+        synchronized(lock) {
+            activeShizuku?.decline()
+            activeRoot?.decline()
+        }
+    }
+
+    fun stop() {
+        synchronized(lock) {
+            val old = ui.value
+            if (!old.running || old.committing) return
+            if (old.phase == Phase.INST_READY) {
+                activeShizuku?.decline()
+                activeRoot?.decline()
+                return
+            }
+            activeRoot?.stop()
+            job?.cancel()
+        }
+    }
+}

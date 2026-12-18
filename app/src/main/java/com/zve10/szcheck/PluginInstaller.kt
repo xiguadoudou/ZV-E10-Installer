@@ -1,0 +1,356 @@
+package com.zve10.szcheck
+
+import java.security.SecureRandom
+import java.util.Locale
+
+internal data class PreflightResult(
+    val state: CameraPluginState,
+    val method: String
+)
+
+/**
+ * Exact Kotlin port of `ZV-E10-OTG-1.3.3/app/src/main/assets/scripts/installer_checks.py`.
+ * Only fixed operations are allowed; no user-supplied shell commands ever enter.
+ */
+internal object PluginInstaller {
+    val SUPPORTED = mapOf(
+        "30110_05.2025031501" to "2.02",
+        "30110_06.2026060501" to "2.03"
+    )
+    const val REMOTE_PLUGIN_TMP = "/tmp/jiritsu/libzve10plugin.so"
+    const val TARGET = "/log/libzve10plugin.so"
+    const val STAGED = "/log/.zvp_tmp"
+    const val PRELOAD_VALUE = "/usr/tool/libmcheckb.so:/log/libzve10plugin.so"
+
+    private val TOOLS = linkedMapOf(
+        "sha" to "sha256sum",
+        "bbsha" to "busybox sha256sum",
+        "cmp" to "cmp",
+        "bbcmp" to "busybox cmp"
+    )
+    private val VERSION_REGEX = Regex("(?<!\\d)30110_\\d{2}\\.\\d{8,14}(?!\\d)")
+    private val SHA_REGEX = Regex("0:([a-fA-F0-9]{64})[ \\t]+[^ \\t\\r\\n]+")
+    private val rng = SecureRandom()
+
+    private fun token(): String = ByteArray(12).also { rng.nextBytes(it) }
+        .joinToString("") { "%02x".format(Locale.ROOT, it) }
+
+    private fun requireMount(cam: CamSession) {
+        if (!cam.ensureMount()) throw LinkError("相机临时目录不可用，已停止")
+    }
+
+    private fun settingsLines(tok: String): List<String> = listOf(
+        "v=\$(cat /setting/mode/dmode 2>/dev/null) || v=UNKNOWN; echo $tok/mode=\"\$v\"",
+        "v=\$(cat /setting/mode/preload 2>/dev/null) || v=UNKNOWN; echo $tok/preload=\"\$v\"",
+        "v=\$(grep '^warm[.]mode=' /setting/kemco.txt 2>/dev/null) || v=UNKNOWN; echo $tok/warm=\"\$v\""
+    )
+
+    private fun hashLine(tok: String, key: String, applet: String, path: String): String =
+        "h=\$($applet $path 2>/dev/null); echo $tok/$key=\$?:\"\$h\""
+
+    internal fun parseFields(out: String, tok: String, keys: Set<String>, label: String): Map<String, String> {
+        val fields = mutableMapOf<String, String>()
+        val prefix = "$tok/"
+        for (line in out.lineSequence()) {
+            if (line.isBlank()) continue
+            if (!line.startsWith(prefix)) throw LinkError("${label}返回了无法核对的额外内容")
+            val rest = line.substring(prefix.length)
+            val eq = rest.indexOf('=')
+            if (eq < 0) throw LinkError("${label}返回了重复或异常字段")
+            val key = rest.substring(0, eq)
+            val value = rest.substring(eq + 1)
+            if (key in fields || key !in keys) throw LinkError("${label}返回了重复或异常字段")
+            fields[key] = value
+        }
+        if (fields.keys != keys) throw LinkError("${label}缺少本次结果")
+        return fields
+    }
+
+    private fun parseSha(value: String): String =
+        SHA_REGEX.matchEntire(value)?.groupValues?.get(1)?.lowercase(Locale.ROOT) ?: ""
+
+    private fun readFirmware(cam: CamSession): String {
+        requireMount(cam)
+        val (rc, text) = cam.sh("cat /version.txt 2>/dev/null", timeoutMs = 25000L)
+        val versions = VERSION_REGEX.findAll(text).map { it.value }.toSet()
+        if (rc != 0 || versions.size != 1) throw LinkError("无法确认唯一的相机固件版本")
+        val version = versions.single()
+        if (version !in SUPPORTED) {
+            throw LinkError("不支持固件 $version", "本版仅支持指定的 ZV-E10 2.02 / 2.03 固件。")
+        }
+        return version
+    }
+
+    private fun precheck(cam: CamSession): Pair<String, String> {
+        val version = readFirmware(cam)
+        val (rc, text) = cam.sh("grep '^warm[.]mode=' /setting/kemco.txt 2>/dev/null", timeoutMs = 25000L)
+        val values = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (rc != 0 || values != listOf("warm.mode=0")) {
+            val value = values.firstOrNull()?.take(35) ?: "无法读取"
+            throw LinkError("启动设置不符合要求（$value）", "未修改相机启动设置。")
+        }
+        return version to SUPPORTED.getValue(version)
+    }
+
+    private fun probeTools(cam: CamSession, log: (String) -> Unit): List<String> {
+        val tok = token()
+        val lines = mutableListOf("echo $tok/probe=1")
+        val keys = mutableSetOf("probe", "end")
+        for ((key, tool) in TOOLS) {
+            keys.add(key)
+            if (key.endsWith("sha")) {
+                lines.add(hashLine(tok, key, tool, "/dev/null"))
+            } else {
+                keys.add("${key}diff")
+                lines.add("$tool /version.txt /version.txt >/dev/null 2>&1; echo $tok/$key=\$?")
+                lines.add("$tool /version.txt /dev/null >/dev/null 2>&1; echo $tok/${key}diff=\$?")
+            }
+        }
+        lines.add("echo $tok/end=1")
+        val (rc, out) = cam.sh(lines.joinToString("\n"), timeoutMs = 35000L)
+        if (rc != 0) throw LinkError("检查相机文件工具失败（状态 $rc）")
+        val fields = parseFields(out, tok, keys, "工具检查")
+        if (fields["probe"] != "1" || fields["end"] != "1") throw LinkError("工具检查未完整返回")
+        val emptySha = sha256Hex(ByteArray(0))
+        val passed = mutableListOf<String>()
+        for ((key, tool) in TOOLS) {
+            val ok = if (key.endsWith("sha")) {
+                parseSha(fields.getValue(key)) == emptySha
+            } else {
+                fields[key] == "0" && fields["${key}diff"] == "1"
+            }
+            if (ok) passed.add(tool)
+        }
+        log("相机校验工具通过实测 · " + (passed.joinToString("、").ifEmpty { "无" }))
+        return passed
+    }
+
+    private fun readState(
+        cam: CamSession,
+        version: String,
+        method: String?,
+        requireWarm: Boolean,
+        log: (String) -> Unit
+    ): CameraPluginState {
+        val tok = token()
+        val lines = mutableListOf("echo $tok/inspect=1")
+        lines.addAll(settingsLines(tok))
+        val keys = mutableSetOf("inspect", "mode", "preload", "warm", "target", "temp", "end")
+        val sha = method?.takeIf { it == "sha256sum" || it == "busybox sha256sum" }
+        for ((name, path) in listOf("target" to TARGET, "temp" to STAGED)) {
+            lines.add(
+                "if [ -f $path ]; then echo $tok/$name=file; " +
+                    "elif [ -d /log ] && [ -r /log ] && [ -x /log ] && [ ! -e $path ]; " +
+                    "then echo $tok/$name=absent; else echo $tok/$name=unknown; fi"
+            )
+            if (sha != null) {
+                keys.add("${name}sha")
+                lines.add(hashLine(tok, "${name}sha", sha, path))
+            }
+        }
+        lines.add("echo $tok/end=1")
+        val (rc, out) = cam.sh(lines.joinToString("\n"), timeoutMs = 65000L)
+        if (rc != 0) throw LinkError("读取相机安装状态失败（状态 $rc）")
+        val data = parseFields(out, tok, keys, "安装状态")
+        if (data["inspect"] != "1" || data["end"] != "1") throw LinkError("相机状态未完整返回")
+        if (requireWarm && data["warm"] != "warm.mode=0") {
+            throw LinkError("预检期间启动设置发生变化或无法核实", "未上传插件。")
+        }
+        val stateLabels = mapOf("file" to "存在", "absent" to "未发现", "unknown" to "无法确认")
+        val digests = mutableMapOf<String, String>()
+        for ((name, title) in listOf("target" to "目标文件", "temp" to "临时副本")) {
+            val st = data[name]
+            if (st !in stateLabels) throw LinkError("${title}状态字段无效，请保留日志")
+            val digest = parseSha(data["${name}sha"] ?: "")
+            if (digest.isNotEmpty() && st != "file") throw LinkError("${title}状态与摘要矛盾，请保留日志")
+            digests[name] = digest
+            if (digest.isNotEmpty()) log("$title SHA-256 $digest")
+            else if (st == "file") log("${title}存在，未取得 SHA-256")
+        }
+        val mode = data["mode"].takeIf { it == "3p" || it == "3" } ?: "其他或未读到"
+        val warm = data["warm"].takeIf { it == "warm.mode=0" || it == "warm.mode=2" }?.substring(10) ?: "其他或未读到"
+        val config = data.getValue("preload")
+        val preload = when (config) {
+            PRELOAD_VALUE -> "匹配"
+            "UNKNOWN" -> "未读到"
+            else -> "不匹配"
+        }
+        val configured: Boolean? = when {
+            mode == "3" || config !in setOf("UNKNOWN", PRELOAD_VALUE) -> false
+            mode == "3p" && config == PRELOAD_VALUE -> true
+            else -> null
+        }
+        val targetRaw = data.getValue("target")
+        val tempRaw = data.getValue("temp")
+        val fwLabel = SUPPORTED.getValue(version)
+        val summary = buildString {
+            append("固件 $fwLabel · 目标文件${stateLabels[targetRaw]} · 临时副本${stateLabels[tempRaw]}\n")
+            append("dmode=$mode · warm.mode=$warm · 加载配置$preload")
+            when {
+                targetRaw == "absent" && (mode == "3p" || config == PRELOAD_VALUE) ->
+                    append("\n加载设置与目标文件不一致，请勿重复安装")
+                targetRaw == "absent" && tempRaw == "file" ->
+                    append("\n只发现临时副本，未确认文件替换完成")
+                targetRaw == "file" ->
+                    append("\n文件存在，无法据此确定插件已运行")
+            }
+        }
+        return CameraPluginState(
+            firmware = fwLabel,
+            firmwareRaw = version,
+            target = targetRaw,
+            sha256 = digests.getValue("target"),
+            configured = configured,
+            dmode = mode,
+            warmMode = warm,
+            preloadState = preload,
+            summary = summary
+        )
+    }
+
+    fun inspectState(cam: CamSession, check: () -> Unit, log: (String) -> Unit): CameraPluginState {
+        val version = readFirmware(cam)
+        check()
+        val tools = probeTools(cam, log)
+        check()
+        return readState(cam, version, tools.firstOrNull(), requireWarm = false, log = log)
+    }
+
+    fun preflight(cam: CamSession, check: () -> Unit, log: (String) -> Unit): PreflightResult {
+        val (version, _) = precheck(cam)
+        check()
+        val tools = probeTools(cam, log)
+        val method = tools.firstOrNull()
+            ?: throw LinkError("相机没有通过测试的 SHA-256 或逐字节比对工具", "未上传插件。")
+        log("本次文件校验使用 $method")
+        check()
+        val state = readState(cam, version, method, requireWarm = true, log = log)
+        check()
+        return PreflightResult(state, method)
+    }
+
+    private fun runSteps(
+        cam: CamSession,
+        steps: List<Triple<String, String, String>>,
+        timeoutMs: Long,
+        log: (String) -> Unit
+    ) {
+        val tok = token()
+        val cmd = steps.joinToString(" && ") { (key, _, op) -> "$op && echo $tok/$key" }
+        val (code, out) = cam.sh(cmd, timeoutMs = timeoutMs)
+        val markers = out.lineSequence().filter { it.startsWith("$tok/") }.toList()
+        val expected = steps.map { "$tok/${it.first}" }
+        if (markers != expected.take(markers.size)) {
+            throw LinkError("安装步骤返回了乱序或重复的确认，请保留日志")
+        }
+        for (i in markers.indices) log("${steps[i].second}完成")
+        if (code != 0 || markers != expected) {
+            val label = steps.getOrNull(markers.size)?.second ?: "安装步骤返回"
+            throw LinkError("${label}未确认（状态 $code），请保留日志核实")
+        }
+    }
+
+    private fun verifyFile(
+        cam: CamSession,
+        method: String,
+        path: String,
+        expectedSha: String,
+        size: Int,
+        final: Boolean
+    ) {
+        if (method !in TOOLS.values || path !in setOf(STAGED, TARGET)) {
+            throw LinkError("校验选项无效")
+        }
+        val tok = token()
+        val label = if (final) "最终校验" else "临时副本校验"
+        val lines = mutableListOf("echo $tok/verify=1")
+        val keys = mutableSetOf("verify", "size", "content", "end")
+        if (final) {
+            lines.addAll(settingsLines(tok))
+            keys.addAll(listOf("mode", "preload", "warm"))
+        }
+        lines.add("v=\$(wc -c 2>/dev/null < $path || busybox wc -c 2>/dev/null < $path) || v=NA; echo $tok/size=\"\$v\"")
+        if (method.endsWith("sha256sum")) {
+            lines.add(hashLine(tok, "content", method, path))
+        } else {
+            lines.add("$method $REMOTE_PLUGIN_TMP $path >/dev/null 2>&1; echo $tok/content=\$?")
+        }
+        lines.add("echo $tok/end=1")
+        val (code, out) = cam.sh(lines.joinToString("\n"), timeoutMs = 65000L)
+        if (code != 0) throw LinkError("${label}未完成（状态 $code）")
+        val fields = parseFields(out, tok, keys, label)
+        if (fields["verify"] != "1" || fields["end"] != "1") throw LinkError("${label}未完整返回")
+        val sizeStr = fields.getValue("size").trim()
+        if (sizeStr !in setOf("NA", size.toString())) throw LinkError("${label}未通过，文件长度不符")
+        val ok = if (method.endsWith("sha256sum")) {
+            parseSha(fields.getValue("content")) == expectedSha
+        } else {
+            fields["content"] == "0"
+        }
+        if (!ok) throw LinkError("${label}未通过，$method 未能确认内容一致")
+        if (final) {
+            val wanted = mapOf("mode" to "3p", "preload" to PRELOAD_VALUE, "warm" to "warm.mode=0")
+            for ((k, v) in wanted) {
+                if (fields[k] != v) throw LinkError("最终校验未通过，检查项 $k")
+            }
+        }
+    }
+
+    fun install(
+        cam: CamSession,
+        blob: ByteArray,
+        expectedSha: String,
+        method: String,
+        check: () -> Unit,
+        onStage: (Phase, String, String) -> Unit,
+        log: (String) -> Unit
+    ) {
+        if (blob.isEmpty() || sha256Hex(blob) != expectedSha) {
+            throw LinkError("插件内容与本次发布摘要不符")
+        }
+        if (method !in TOOLS.values) throw LinkError("未选择可用的校验工具")
+        requireMount(cam)
+        check()
+        onStage(Phase.INST_UPLOAD, "正在上传插件 · ${String.format(Locale.US, "%,d", blob.size)} 字节", "请勿断电、拔线、操作相机或切换应用。")
+        val (resp, _) = cam.write(REMOTE_PLUGIN_TMP, blob)
+        if (resp != 1L) throw LinkError("上传未确认（resp=$resp）")
+        onStage(Phase.INST_READBACK, "正在回读暂存文件，核对 SHA-256", "请保持接线与前台。")
+        check()
+        val (rc, uploaded) = cam.read(REMOTE_PLUGIN_TMP)
+        if (rc != 1L || uploaded.isEmpty() || sha256Hex(uploaded) != expectedSha) {
+            throw LinkError("暂存文件回读不一致，未替换插件")
+        }
+        log("上传并回读校验通过 · ${blob.size} 字节")
+        check()
+        onStage(Phase.INST_WRITE, "准备临时副本，校验通过后才替换插件", "请勿断电、拔线或切换应用。")
+        runSteps(
+            cam,
+            listOf(
+                Triple("copy", "复制到临时文件", "cp $REMOTE_PLUGIN_TMP $STAGED"),
+                Triple("chmod", "设置临时文件权限", "chmod 0755 $STAGED")
+            ),
+            timeoutMs = 65000L,
+            log = log
+        )
+        check()
+        verifyFile(cam, method, STAGED, expectedSha, blob.size, final = false)
+        log("临时副本校验通过 · $method")
+        check()
+        runSteps(
+            cam,
+            listOf(
+                Triple("moved", "替换目标文件", "mv -f $STAGED $TARGET"),
+                Triple("synced", "文件同步", "sync"),
+                Triple("installed", "应用加载配置", "change_mode.sh p $PRELOAD_VALUE")
+            ),
+            timeoutMs = 95000L,
+            log = log
+        )
+        log("目标文件与加载配置已写入")
+        check()
+        onStage(Phase.INST_VERIFY, "正在最终校验目标文件与启动配置", "请保持接线，即将完成。")
+        verifyFile(cam, method, TARGET, expectedSha, blob.size, final = true)
+        check()
+        log("最终校验全部通过")
+    }
+}

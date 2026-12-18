@@ -1,0 +1,258 @@
+package com.zve10.szcheck
+
+/**
+ * Produces structured, actionable recovery steps for both Shizuku and Root (1.3.3) modes.
+ */
+internal object FailureGuide {
+    fun build(
+        mode: InstallMode,
+        phase: Phase,
+        title: String,
+        detail: String,
+        uncertain: Boolean,
+        restoreNeeded: Boolean,
+        suFound: Boolean
+    ): FailureAdvice {
+        val text = "$title\n$detail".lowercase()
+
+        if (restoreNeeded) {
+            return FailureAdvice(
+                headline = "手机 USB 存储规则尚未恢复",
+                steps = listOf(
+                    "退出其他相机工具或文件管理器，先不要插拔其他 U 盘。",
+                    "点击下方「核对并恢复手机 USB 设置」，等待确认恢复完成。",
+                    "若仍无法恢复，请复制日志并重启手机，系统会自动重置临时 quirks 参数。"
+                ),
+                showRestoreUsb = true
+            )
+        }
+
+        if (uncertain) {
+            return FailureAdvice(
+                headline = "写入确认后发生中断，请勿立即重刷",
+                steps = listOf(
+                    "保持相机供电，先点击「复制日志」留存现场记录。",
+                    "等相机存取灯完全熄灭后，先在手机安全弹出外接存储（如有）再断线。",
+                    "使用「仅检查相机插件状态（只读）」核对 /log/libzve10plugin.so 与 dmode/preload，确认状态后再决定是否重装。"
+                ),
+                showInspect = true
+            )
+        }
+
+        return when {
+            // Shizuku errors
+            "未连接到 shizuku" in text || "shizuku 未" in text || "shizuku 已断开" in text -> FailureAdvice(
+                headline = "Shizuku 服务未启动",
+                steps = listOf(
+                    "在手机「开发者选项」中开启「无线调试」（或通过电脑 ADB 启动）。",
+                    "点下方「打开 Shizuku」，在其中配对并点击「启动」，直到显示「Shizuku 正在运行」。",
+                    "返回本应用后重新开始（若已 Root，也可切换为「Root 模式」）。"
+                ),
+                showOpenShizuku = true,
+                showSwitchToRoot = suFound
+            )
+            "shizuku 授权" in text || "shizuku 版本" in text -> FailureAdvice(
+                headline = "未取得 Shizuku 授权",
+                steps = listOf(
+                    "点下方「打开 Shizuku」→「已授权 XX 个应用」，开启本应用的开关。",
+                    "若提示版本过低，请将 Shizuku 更新到 v11 及以上版本。",
+                    "返回本应用重试。"
+                ),
+                showOpenShizuku = true,
+                showSwitchToRoot = suFound
+            )
+            "adb 卸载权限" in text -> FailureAdvice(
+                headline = "当前系统限制了 ADB 弹出存储权限",
+                steps = listOf(
+                    "部分精简 ROM 不授予 shell (UID 2000) MOUNT_UNMOUNT_FILESYSTEMS 权限。",
+                    "如果你的手机已 Root，请切换为「Root 模式（1.3.3 OTG）」绕过系统存储挂载。",
+                    "或者使用电脑版 ZVE10-Plugin 工具完成安装。"
+                ),
+                showSwitchToRoot = suFound
+            )
+
+            // Root errors
+            phase == Phase.ROOT_AUTH || "root 权限" in text || "无法启动 su" in text || "\"su\"" in text -> FailureAdvice(
+                headline = "未能获取 Root 权限",
+                steps = listOf(
+                    "确认手机已安装 Magisk / KernelSU / APatch 并处于激活状态。",
+                    "在 Root 管理器中检查是否已为本应用授予独立 Root 权限（KernelSU/APatch 需手动勾选）。",
+                    "若手机未 Root，请改用「Shizuku 免 Root 模式」（无需 Root，仅需无线调试）。"
+                ),
+                showSwitchToShizuku = true,
+                showOpenShizuku = true
+            )
+            "arm64-v8a" in text -> FailureAdvice(
+                headline = "Root 模式仅支持 64 位（arm64）手机",
+                steps = listOf(
+                    "1.3.3 内置的 Python/libusb 运行时仅适配 arm64-v8a 架构。",
+                    "请改用「Shizuku 免 Root 模式」（纯 Kotlin 实现，支持 32/64 位设备）。"
+                ),
+                showSwitchToShizuku = true
+            )
+            phase == Phase.ROOT_PREPARE || "工具初始化失败" in text || "资源校验失败" in text -> FailureAdvice(
+                headline = "Root 运行时初始化失败",
+                steps = listOf(
+                    "确认手机剩余存储空间充足（至少 200 MB）且 `/data/local/tmp` 可写。",
+                    "检查 Root 管理器是否完整放行了本应用的 shell 执行权限。",
+                    "也可直接切换「Shizuku 免 Root 模式」（无需解压运行环境，已在 Android 17 实测通过）。"
+                ),
+                showSwitchToShizuku = true
+            )
+
+            // Plugin download / network
+            phase == Phase.INST_PLUGIN || "github" in text || "下载" in text || "校验下载" in text || "版本失败" in text -> FailureAdvice(
+                headline = "插件检查或下载失败（未接触相机）",
+                steps = listOf(
+                    "检查手机网络连接与系统时间是否准确，确认可以访问 GitHub。",
+                    "本阶段不会操作相机，无需插拔数据线；请勿手动替换为来源不明的 .so 文件。",
+                    "网络恢复后重试（如已有同版本本地缓存将自动复用）。"
+                )
+            )
+
+            // Early connection / already mounted
+            "未接线时开始" in text || "已有外接存储" in text || ("磁盘" in text && "安全移除" in text) -> FailureAdvice(
+                headline = "请先安全断开相机，等提示后再接线",
+                steps = listOf(
+                    "提前插线会导致手机先将相机识别成磁盘，影响安全弹出或忽略规则。",
+                    "先在手机通知栏或设置中「安全弹出/移除」相机存储，等存取灯熄灭后拔线。",
+                    "关闭相册与文件管理器，重新点击开始，看到「现在可以连接相机」再插线。"
+                )
+            )
+
+            // Wrong USB mode / 0994 / MTP
+            "0994" in text || "其他 usb 设备" in text || "视频接口" in text -> FailureAdvice(
+                headline = "相机 USB 模式不正确或接了其他设备",
+                steps = listOf(
+                    "进入相机菜单：网络/设置 → USB → USB 连接模式，改为「大容量存储（MSC）」。",
+                    "请勿使用 USB 流式传输、电脑遥控（0994）或 MTP 模式。",
+                    "拔掉扩展坞及其他 U 盘/外设，仅直连这一台 ZV-E10。"
+                )
+            )
+
+            // Idle wait timeout
+            "60 秒内未确认" in text || "空闲" in text && "超时" in text -> FailureAdvice(
+                headline = "存储卡持续被手机读写，未进入空闲",
+                steps = listOf(
+                    "手机媒体扫描、相册或文件管理器正在读取相机 SD 卡。",
+                    "关闭相册、文件管理器，等待约 10–20 秒让后台扫描完成（或临时换一张照片较少的 SD 卡）。",
+                    "若仍显示外接存储，请先在系统安全弹出后再重试。"
+                )
+            )
+
+            // Missing SD card / volume match timeout
+            "等待读取相机存储超时" in text || "sd 卡" in text -> FailureAdvice(
+                headline = "未识别到相机 SD 卡",
+                steps = listOf(
+                    "Shizuku 模式需要在相机内保留一张可识别的 SD 卡（且未写保护损坏）。",
+                    "确认相机已开机、处于「大容量存储」模式且数据线支持数据传输（非纯充电线）。",
+                    "如果不想插卡，已 Root 手机可切换为「Root 模式（1.3.3 OTG）」。"
+                ),
+                showSwitchToRoot = mode == InstallMode.SHIZUKU && suFound
+            )
+
+            // USB permission denied / timeout
+            "usb 授权" in text || "usb 访问权限" in text || "授权超时" in text -> FailureAdvice(
+                headline = "Android USB 权限未授予",
+                steps = listOf(
+                    "整个过程会出现 2 次系统 USB 弹窗（先 `0d95`，切换后再 `0336`），请每次都点「允许」。",
+                    "点击「允许」后请立刻回到本应用并保持屏幕常亮、位于前台。",
+                    "若手机熄屏或未弹出窗口，请在系统设置中确认 OTG 功能已开启后重试。"
+                )
+            )
+
+            // Foreground lost
+            "离开前台" in text || "回到前台" in text -> FailureAdvice(
+                headline = "应用切到后台，已主动中止",
+                steps = listOf(
+                    "为防止传输中断或误操作，本应用要求在连接和写入期间始终保持前台。",
+                    "请勿在弹出、切换或写入期间切去回复消息或锁屏。",
+                    "先确认手机存储状态（如已挂载请安全弹出），再返回应用重新开始。"
+                )
+            )
+
+            // Switch / 0336 timeout
+            "0336" in text && "超时" in text || "等待相机连接超时" in text || "未找到就绪" in text -> FailureAdvice(
+                headline = "未检测到目标 USB 设备或切换超时",
+                steps = listOf(
+                    "确认手机已开启 OTG 开关，使用能传数据的优质 Type-C/OTG 线（不要用纯充电线）。",
+                    "确认相机电量充足且未自动关机，USB 连接模式为「大容量存储」。",
+                    "若相机仍停在异常状态，请安全断线后关机、取出电池 5 秒重启再试。"
+                )
+            )
+
+            // Port changed / multiple devices
+            "多个" in text || "物理 usb 端口" in text || "端口发生变化" in text -> FailureAdvice(
+                headline = "USB 设备数量或物理端口异常",
+                steps = listOf(
+                    "请只连接一台 ZV-E10，不要通过多口扩展坞同时接入其他设备。",
+                    "切换过程中不要插拔或晃动数据线。"
+                )
+            )
+
+            // 0336 interface busy / Senser auth failed
+            "senser 认证" in text || "拒绝 senser" in text || "无法取得 0336" in text || "健康检查" in text -> FailureAdvice(
+                headline = "服务模式连接或认证未通过",
+                steps = listOf(
+                    "确认没有其他相机工具（如 Imaging Edge、第三方 USB 调试工具）正在占用接口。",
+                    "断线后将相机关机、取出电池 5 秒再开机重试。",
+                    "若同一台手机多次在 Shizuku 模式失败且已 Root，可尝试切换「Root 模式」。"
+                ),
+                showSwitchToRoot = mode == InstallMode.SHIZUKU && suFound
+            )
+
+            // Firmware / warm.mode / checksum tool
+            "不支持固件" in text || "固件与" in text || "固件版本" in text || "机型" in text -> FailureAdvice(
+                headline = "机型或固件不在支持范围内",
+                steps = listOf(
+                    "本工具仅支持第一代 Sony ZV-E10（不支持 ZV-E10 II / M2），且固件必须为 2.02 或 2.03。",
+                    "如需升级固件，请先前往索尼官网下载官方固件升级后再使用本工具。"
+                )
+            )
+            "warm.mode" in text || "启动设置" in text -> FailureAdvice(
+                headline = "相机启动设置（warm.mode）不符合要求",
+                steps = listOf(
+                    "出于安全保护，仅在 `warm.mode=0` 时允许写入插件，本轮未改动相机任何文件。",
+                    "请将相机关机并取出电池 5 秒冷启动后重试；若仍报错请复制日志并勿强行刷入。"
+                )
+            )
+            "校验工具" in text || "比对工具" in text -> FailureAdvice(
+                headline = "相机未通过内置校验工具自检",
+                steps = listOf(
+                    "机内缺少通过实测的 `sha256sum` 或 `cmp` 工具，为避免盲写已自动停止。",
+                    "请复制日志反馈，暂不安装。"
+                )
+            )
+
+            // Confirmation expired / declined
+            "等待确认已到期" in text || "未安装" in text -> FailureAdvice(
+                headline = "本次未写入任何文件",
+                steps = listOf(
+                    "相机文件与启动设置均未被修改。",
+                    "如需安装，请先安全弹出重新挂载的 SD 卡（如有），再重新开始并在 10 分钟内确认。"
+                )
+            )
+
+            // USB host unsupported
+            "usb host" in text -> FailureAdvice(
+                headline = "手机不支持 USB Host / OTG",
+                steps = listOf(
+                    "请检查系统设置中的「OTG 连接」是否开启。",
+                    "若硬件本身不支持 USB Host，请改用电脑端 ZVE10-Plugin 工具安装。"
+                )
+            )
+
+            else -> FailureAdvice(
+                headline = "操作已停止，未修改相机插件",
+                steps = listOf(
+                    "先点击「复制日志」留存报错信息，方便排查。",
+                    "若手机当前显示相机外接存储，请等读写结束后在系统安全弹出再拔线。",
+                    if (mode == InstallMode.SHIZUKU) "检查 OTG、数据线、Shizuku 运行状态后重试；若已 Root 也可切换「Root 模式」。"
+                    else "检查 OTG、数据线与 Root 授权后重试；也可切换「Shizuku 免 Root 模式」。"
+                ),
+                showSwitchToRoot = mode == InstallMode.SHIZUKU && suFound,
+                showSwitchToShizuku = mode == InstallMode.ROOT
+            )
+        }
+    }
+}

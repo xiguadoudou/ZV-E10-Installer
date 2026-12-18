@@ -1,0 +1,1 @@
+-keep class com.zve10.installer.** { *; }
