@@ -16,12 +16,22 @@ private val cacheLock = Mutex()
 
 internal fun isPluginRetryable(summary: String): Boolean = summary.startsWith(INCOMPLETE)
 
-internal suspend fun downloadPhonePlugin(app: Context, report: (String) -> Unit): PluginDownload =
+internal suspend fun downloadPhonePlugin(
+    app: Context,
+    mode: DownloadMode = DownloadMode.AUTO,
+    customMirror: String = "",
+    report: (String) -> Unit
+): PluginDownload =
     withContext(Dispatchers.IO) {
         cacheLock.withLock {
             val directory = runCatching { app.noBackupFilesDir }.getOrNull()
                 ?: throw LinkError("无法访问手机应用存储")
-            val client = PluginClient(PluginCache(File(directory, "plugins")))
+            val mirrors = MirrorPolicy.buildList(mode, customMirror)
+            val client = PluginClient(
+                cache = PluginCache(File(directory, "plugins")),
+                mirrors = mirrors,
+                mirrorFirst = mode == DownloadMode.MIRROR_FIRST
+            )
             suspendCancellableCoroutine { pending ->
                 pending.invokeOnCancellation { client.cancel() }
                 pending.resumeWith(runCatching {

@@ -2,6 +2,16 @@ package com.zve10.szcheck
 
 import android.content.Context
 
+data class BootGuardStatus(
+    val present: Boolean,
+    val magicOk: Boolean = false,
+    val version: Int = 0,
+    val failCount: Int = 0,
+    val tripCount: Int = 0
+) {
+    val tripped: Boolean get() = present && magicOk && tripCount > 0
+}
+
 data class CameraPluginState(
     val firmware: String,
     val firmwareRaw: String,
@@ -11,7 +21,13 @@ data class CameraPluginState(
     val dmode: String,
     val warmMode: String,
     val preloadState: String,
-    val summary: String
+    val summary: String,
+    val anchorOk: Boolean? = null,
+    val anchorDetail: String? = null,
+    val ssbootState: String? = null,
+    val cmdlineWarm: String? = null,
+    val bootGuard: BootGuardStatus? = null,
+    val preloadRaw: String? = null
 )
 
 /** Recognizes plugin bytes already on the camera. Never authorizes a download or write. */

@@ -22,6 +22,7 @@ class PluginCacheTest {
         byteArrayOf(127, 69, 76, 70, 1, 1, 1).copyInto(it)
         it[16] = 3
         it[18] = 40
+        it[39] = 5 // EABI5 soft-float
     }
     private val different = initial.clone().also { it[180] = 55 }
     private var tag = "v2.0.0"

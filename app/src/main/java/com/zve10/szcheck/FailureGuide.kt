@@ -100,13 +100,22 @@ internal object FailureGuide {
                 showSwitchToShizuku = true
             )
 
+            // ELF / ABI check (must come before generic INST_PLUGIN download failure)
+            "elf/abi" in text -> FailureAdvice(
+                headline = "下载的插件未通过 ARMv7 软浮点 / GLIBC ABI 校验",
+                steps = listOf(
+                    "目标机仅支持 ARM32 EABI5 软浮点且依赖 <= GLIBC 2.11.2 的动态库，本次已拦截该文件。",
+                    "请检查是否误用了不兼容构建，或稍后重试下载官方 GitHub Releases 正式版。"
+                )
+            )
+
             // Plugin download / network
-            phase == Phase.INST_PLUGIN || "github" in text || "下载" in text || "校验下载" in text || "版本失败" in text -> FailureAdvice(
+            phase == Phase.INST_PLUGIN || "github" in text || "下载" in text || "校验下载" in text || "版本失败" in text || "镜像" in text -> FailureAdvice(
                 headline = "插件检查或下载失败（未接触相机）",
                 steps = listOf(
-                    "检查手机网络连接与系统时间是否准确，确认可以访问 GitHub。",
-                    "本阶段不会操作相机，无需插拔数据线；请勿手动替换为来源不明的 .so 文件。",
-                    "网络恢复后重试（如已有同版本本地缓存将自动复用）。"
+                    "返回首页，展开「插件下载源」，切换为「镜像优先」或填入一个可用的 https:// 自定义镜像前缀（如 https://ghfast.top/）。",
+                    "注意：版本清单与 SHA-256 仍从 GitHub 官方 API 获取，请确认手机网络正常且系统时间准确。",
+                    "本阶段不会操作相机，无需插拔数据线；请勿手动替换为来源不明的 .so 文件。"
                 )
             )
 
@@ -201,7 +210,15 @@ internal object FailureGuide {
                 showSwitchToRoot = mode == InstallMode.SHIZUKU && suFound
             )
 
-            // Firmware / warm.mode / checksum tool
+            // Firmware baseline anchor / warm.mode / checksum tool
+            "基线字节" in text -> FailureAdvice(
+                headline = "原厂固件基线字节校验未通过（已拒绝写入）",
+                steps = listOf(
+                    "机内 libNetService.so / CautionConfig.so 关键字节与 ZV-E10 2.02/2.03 原厂基线不符。",
+                    "若相机固件过旧（2.00 / 1.x），请先前往索尼官网下载官方升级器升级至 2.03 后再安装。",
+                    "切勿跳过此校验或强行刷入，以免造成相机无法启动。"
+                )
+            )
             "不支持固件" in text || "固件与" in text || "固件版本" in text || "机型" in text -> FailureAdvice(
                 headline = "机型或固件不在支持范围内",
                 steps = listOf(
@@ -210,10 +227,11 @@ internal object FailureGuide {
                 )
             )
             "warm.mode" in text || "启动设置" in text -> FailureAdvice(
-                headline = "相机启动设置（warm.mode）不符合要求",
+                headline = "相机当前为出厂暖启动（warm.mode=2），未修改 kemco.txt",
                 steps = listOf(
-                    "出于安全保护，仅在 `warm.mode=0` 时允许写入插件，本轮未改动相机任何文件。",
-                    "请将相机关机并取出电池 5 秒冷启动后重试；若仍报错请复制日志并勿强行刷入。"
+                    "依据 ZVE10-Plugin 安全红线，本应用严禁擅自改写 /setting/kemco.txt；仅在 warm.mode=0 时允许写入。",
+                    "2.02/2.03 零售机出厂默认为 warm.mode=2（WBI 暖启动快照会绕过插件加载）。",
+                    "请先在电脑端按上游 SKILL.md 运行 `probe_zve10_runtime.py --enable-coldboot`（会自动备份原厂 kemco.txt.orig 并单字节切换），再回到手机端升级插件。"
                 )
             )
             "校验工具" in text || "比对工具" in text -> FailureAdvice(

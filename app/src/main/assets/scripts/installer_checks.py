@@ -128,9 +128,35 @@ def inspect_state(cam, emit, check=lambda: None):
     return _read_state(cam, emit, version, tools[0] if tools else None)
 
 
+def verify_firmware_anchors(cam, emit):
+    """Verify Gen 1 ZV-E10 2.02/2.03 stock baseline bytes (libNetService + CautionConfig)."""
+    require_mount(cam)
+    tmp = "/tmp/jiritsu/_zvp_slices.bin"
+    cmd = (
+        "(dd if=/usr/lib/libNetService.so bs=1 skip=416440 count=4 2>/dev/null; "
+        "dd if=/usr/lib/CautionConfig.so bs=1 skip=14121188 count=1 2>/dev/null) > " + tmp
+    )
+    rc, _ = cam.sh(cmd, timeout=35.0)
+    if rc != 0:
+        raise RuntimeError(f"无法读取原厂固件基线字节（状态 {rc}），已停止")
+    try:
+        r_rc, raw = cam.read(tmp)
+    finally:
+        try:
+            cam.C().delete_file(tmp)
+        except Exception:
+            pass
+    if r_rc != 1 or len(raw) != 5 or raw[:4] != b"\x90\xb5\x95\xb0" or raw[4:5] != b"\x20":
+        got = raw.hex() if isinstance(raw, (bytes, bytearray)) else ""
+        raise RuntimeError(f"固件原厂基线字节校验未通过（实收 {got}），禁止安装")
+    emit("log", message="原厂固件字节锚点校验通过（90 b5 95 b0 / 20）")
+
+
 def preflight(cam, emit, check):
     """Read the current status on the original link, using its verified tool."""
     info = precheck(cam)
+    check()
+    verify_firmware_anchors(cam, emit)
     check()
     method = select_tool(cam, emit)
     check()
@@ -287,6 +313,7 @@ def install(cam, blob, expected, check, emit, method):
     check()
     _steps(cam, [
         ("moved", "替换目标文件", f"mv -f {STAGED} {TARGET}"),
+        ("clear_bg", "清理旧看门狗计数", "rm -f /tmp/zvp_boot_guard"),
         ("synced", "文件同步", "sync"),
         ("installed", "应用加载配置", f"change_mode.sh p {PRELOAD_VALUE}")
     ], emit, 95.0)

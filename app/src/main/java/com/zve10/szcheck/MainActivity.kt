@@ -36,10 +36,13 @@ class MainActivity : ComponentActivity() {
             CheckScreen(
                 state = state,
                 onSelectMode = model::selectMode,
+                onSelectDownloadMode = model::selectDownloadMode,
+                onCustomMirrorChange = model::setCustomMirror,
                 onRefreshEnv = model::refreshEnv,
                 onOpenShizuku = ::openShizuku,
-                onInstall = { model.start(false) },
-                onInspect = { model.start(true) },
+                onInstall = { model.start(RunAction.INSTALL) },
+                onInspect = { model.start(RunAction.INSPECT) },
+                onRollback = { model.start(RunAction.DISABLE_PRELOAD) },
                 onConfirmInstall = model::confirmInstall,
                 onDeclineInstall = model::declineInstall,
                 onStop = model::stop,
@@ -85,6 +88,10 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
     private val lock = Any()
     private val ui = MutableStateFlow(
         CheckUi(
+            downloadMode = runCatching {
+                DownloadMode.valueOf(prefs.getString("download_mode", DownloadMode.AUTO.name) ?: DownloadMode.AUTO.name)
+            }.getOrDefault(DownloadMode.AUTO),
+            customMirror = prefs.getString("custom_mirror", "") ?: "",
             pendingReview = prefs.getBoolean("pending_review", false),
             restoreNeeded = prefs.getBoolean("restore_needed", false)
         )
@@ -117,6 +124,22 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
         synchronized(lock) {
             if (ui.value.running) return
             ui.value = ui.value.copy(mode = mode)
+        }
+    }
+
+    fun selectDownloadMode(mode: DownloadMode) {
+        prefs.edit().putString("download_mode", mode.name).apply()
+        synchronized(lock) {
+            if (ui.value.running) return
+            ui.value = ui.value.copy(downloadMode = mode)
+        }
+    }
+
+    fun setCustomMirror(raw: String) {
+        prefs.edit().putString("custom_mirror", raw.trim()).apply()
+        synchronized(lock) {
+            if (ui.value.running) return
+            ui.value = ui.value.copy(customMirror = raw.trim())
         }
     }
 
@@ -282,6 +305,8 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
             resultJob = null
             ui.value = CheckUi(
                 mode = ui.value.mode,
+                downloadMode = ui.value.downloadMode,
+                customMirror = ui.value.customMirror,
                 env = ui.value.env,
                 pendingReview = prefs.getBoolean("pending_review", false),
                 restoreNeeded = prefs.getBoolean("restore_needed", false)
@@ -290,28 +315,40 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
         refreshEnv()
     }
 
-    fun start(inspectOnly: Boolean) {
+    fun start(action: RunAction) {
+        val inspectOnly = action == RunAction.INSPECT
+        val rollbackOnly = action == RunAction.DISABLE_PRELOAD
         synchronized(lock) {
             if (!inFront || ui.value.running || job?.isCompleted == false) return
             if (ui.value.restoreNeeded) return
-            if (!inspectOnly && ui.value.pendingReview) return
+            if (action == RunAction.INSTALL && ui.value.pendingReview) return
             val id = ++generation
             resultJob?.cancel()
             resultJob = null
             observer = ResultObserver()
             val app = getApplication<Application>()
-            val mode = ui.value.mode
+            // Stock rollback always uses the Shizuku pure-Kotlin engine so it never touches Root runtime.
+            val mode = if (rollbackOnly) InstallMode.SHIZUKU else ui.value.mode
+            val dlMode = ui.value.downloadMode
+            val customMirror = ui.value.customMirror
             val env = ui.value.env
-            val modeLabel = if (inspectOnly) "仅检查插件状态" else "插件安装"
+            val modeLabel = when (action) {
+                RunAction.INSTALL -> "插件安装"
+                RunAction.INSPECT -> "仅检查插件状态"
+                RunAction.DISABLE_PRELOAD -> "恢复原厂引导"
+            }
             val engineLabel = if (mode == InstallMode.SHIZUKU) "Shizuku" else "Root-1.3.3"
             val prefix = "ZV-E10 插件安装器 ${BuildConfig.VERSION_NAME} · $engineLabel · $modeLabel · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}"
             val front = { synchronized(lock) { inFront && id == generation } }
 
             ui.value = CheckUi(
                 mode = mode,
+                downloadMode = dlMode,
+                customMirror = customMirror,
                 env = env,
                 install = true,
                 inspectOnly = inspectOnly,
+                rollbackOnly = rollbackOnly,
                 pendingReview = ui.value.pendingReview,
                 restoreNeeded = ui.value.restoreNeeded,
                 phase = if (mode == InstallMode.SHIZUKU) Phase.SHIZUKU else Phase.ROOT_AUTH,
@@ -325,13 +362,13 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                     val keys = SenserKeys.load(app)
                     val payload = CamSession.loadPayload(app)
                     val runner = InstallRun(
-                        inspectOnly = inspectOnly,
+                        action = action,
                         bridge = PhoneBridge(),
                         mscPort = AndroidPort(app, foreground = front),
                         senserPort = AndroidSenserPort(app, foreground = front),
                         local = { volumes(app) },
                         listen = { DriveWatch.start(app, it) },
-                        loadPlugin = { report -> downloadPhonePlugin(app, report) },
+                        loadPlugin = { report -> downloadPhonePlugin(app, dlMode, customMirror, report) },
                         keys = keys,
                         payload = payload,
                         catalog = catalog,
@@ -347,6 +384,8 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                                 if (id == generation) {
                                     val advice = if (next.running) null else storageAdvice(runCatching { volumes(app) }.getOrNull())
                                     ui.value = next.copy(
+                                        downloadMode = ui.value.downloadMode,
+                                        customMirror = ui.value.customMirror,
                                         env = ui.value.env,
                                         pendingReview = if (inspectOnly) ui.value.pendingReview else next.uncertain,
                                         logs = listOf(prefix) + next.logs,
@@ -370,7 +409,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                     val runner = RootRun(
                         inspectOnly = inspectOnly,
                         runtime = RootRuntimeManager(app),
-                        loadPlugin = { report -> downloadPhonePlugin(app, report) },
+                        loadPlugin = { report -> downloadPhonePlugin(app, dlMode, customMirror, report) },
                         catalog = catalog,
                         clock = SystemClock::elapsedRealtime,
                         onSessionStart = {
@@ -384,6 +423,8 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                                 if (id == generation) {
                                     val advice = if (next.running) null else storageAdvice(runCatching { volumes(app) }.getOrNull())
                                     ui.value = next.copy(
+                                        downloadMode = ui.value.downloadMode,
+                                        customMirror = ui.value.customMirror,
                                         env = ui.value.env,
                                         pendingReview = if (inspectOnly) ui.value.pendingReview else next.uncertain,
                                         logs = listOf(prefix) + next.logs,

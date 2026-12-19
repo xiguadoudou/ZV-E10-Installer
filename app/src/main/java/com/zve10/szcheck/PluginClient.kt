@@ -17,11 +17,51 @@ import kotlin.concurrent.thread
 data class PluginRelease(val tag: String, val size: Int, val sha256: String, val assetId: Long? = null) {
     val label get() = "$tag 中文完整版"
 }
+enum class DownloadMode(val label: String, val desc: String) {
+    AUTO("自动（推荐）", "先 GitHub 官方直连，失败自动切换国内镜像"),
+    MIRROR_FIRST("镜像优先", "优先走国内镜像加速，失败回退 GitHub 官方直连"),
+    DIRECT_ONLY("仅 GitHub 直连", "不经过任何第三方镜像源")
+}
+
+object MirrorPolicy {
+    val DEFAULT_MIRRORS = listOf(
+        "https://ghfast.top/",
+        "https://gh-proxy.com/",
+        "https://ghproxy.net/",
+        "https://hk.gh-proxy.com/"
+    )
+
+    /** Normalizes a user-provided https:// mirror prefix (trailing '/'), or returns null if invalid. */
+    fun normalize(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val url = try { URL(trimmed) } catch (_: MalformedURLException) { return null }
+        if (url.protocol != "https" || url.host.isNullOrBlank() ||
+            url.port !in setOf(-1, 443) || url.userInfo != null ||
+            url.query != null || url.ref != null
+        ) return null
+        if (trimmed.length > 200) return null
+        return if (trimmed.endsWith("/")) trimmed else "$trimmed/"
+    }
+
+    fun hostOf(prefix: String): String = runCatching { URL(prefix).host.lowercase(Locale.ROOT) }.getOrDefault(prefix)
+
+    fun buildList(mode: DownloadMode, customRaw: String): List<String> {
+        if (mode == DownloadMode.DIRECT_ONLY) return emptyList()
+        val custom = normalize(customRaw)?.takeIf { it.isNotEmpty() }
+        return buildList {
+            if (custom != null) add(custom)
+            for (m in DEFAULT_MIRRORS) if (m !in this) add(m)
+        }
+    }
+}
+
 class PluginDownload(
     val release: PluginRelease,
     val bytes: ByteArray,
     val source: PluginSource,
-    val cacheSaved: Boolean = true
+    val cacheSaved: Boolean = true,
+    val via: String? = null
 )
 enum class PluginStep(val title: String) {
     VERSION("检查版本"), LOCAL("核对本地文件"), DOWNLOAD("下载插件"), VERIFY("校验下载文件")
@@ -69,8 +109,10 @@ object ReleasePolicy {
         return PluginRelease(tag, size.toInt(), digest.substringAfter(':'), id)
     }
 
-    fun checkRedirect(url: URL) {
-        if (url.protocol != "https" || url.host.lowercase(Locale.ROOT) !in assets ||
+    fun checkRedirect(url: URL, extraHost: String? = null) {
+        val host = url.host.lowercase(Locale.ROOT)
+        val allowed = host in assets || (extraHost != null && host == extraHost.lowercase(Locale.ROOT))
+        if (url.protocol != "https" || !allowed ||
             url.port !in setOf(-1, 443) || url.userInfo != null || url.ref != null)
             throw ReleaseProblem("插件下载被重定向到非预期地址，已停止")
     }
@@ -81,13 +123,9 @@ object ReleasePolicy {
         val hash = MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(Locale.ROOT, it) }
         if (hash != release.sha256) throw ReleaseProblem("插件 SHA-256 校验失败，未使用此文件")
-        // The camera uses ARM ELF32 little-endian shared objects. The mobile
-        // application must never load this library into the Android process.
-        val header = byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 1, 1, 1)
-        if (!bytes.copyOfRange(0, header.size).contentEquals(header) ||
-            bytes[16].toInt() != 3 || bytes[17].toInt() != 0 ||
-            bytes[18].toInt() != 40 || bytes[19].toInt() != 0)
-            throw ReleaseProblem("文件不是预期的相机 ARM 插件")
+        // The camera uses ARMv7 soft-float EABI5 ELF32 shared objects (<= GLIBC 2.11.2).
+        // The mobile application must never load this library into the Android process.
+        ElfAbiVerifier.requireValid(bytes)
     }
 
     fun readBounded(input: InputStream, bound: Int, active: () -> Unit = {}, progress: (Int) -> Unit = {}): ByteArray {
@@ -114,7 +152,9 @@ class PluginClient(
     private val cache: PluginCache,
     private val open: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
     private val backoff: () -> Unit = { Thread.sleep(350) },
-    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val mirrors: List<String> = emptyList(),
+    private val mirrorFirst: Boolean = false
 ) {
     @Volatile private var cancelled = false
     @Volatile private var current: HttpsURLConnection? = null
@@ -133,7 +173,7 @@ class PluginClient(
     internal fun cacheNotice() = cache.notice()
 
     private fun request(start: String, limit: Int, metadata: Boolean, deadline: Long,
-                        progress: (Int) -> Unit): ByteArray {
+                        extraHost: String? = null, progress: (Int) -> Unit): ByteArray {
         fun remaining(): Int {
             checkActive()
             val left = deadline - nowMs()
@@ -172,7 +212,7 @@ class PluginClient(
                         target = try { URL(target, location) } catch (_: MalformedURLException) {
                             throw ReleaseProblem("插件下载地址格式异常")
                         }
-                        ReleasePolicy.checkRedirect(target)
+                        ReleasePolicy.checkRedirect(target, extraHost)
                     }
                     403, 429 -> throw ReleaseProblem("GitHub 拒绝访问或请求受限（$status），请稍后再试")
                     404 -> throw ReleaseProblem("插件最新正式版或中文完整版暂不可用（404）")
@@ -196,7 +236,7 @@ class PluginClient(
         val deadline = nowMs() + if (metadata) 18_000L else 45_000L
         for (attempt in 1..2) {
             try {
-                return request(if (attempt == 2) alternative ?: start else start, limit, metadata, deadline, progress)
+                return request(if (attempt == 2) alternative ?: start else start, limit, metadata, deadline, null, progress)
             } catch (_: SSLException) {
                 throw ReleaseProblem("GitHub HTTPS 证书或连接校验失败，请检查手机时间和网络")
             } catch (e: IOException) {
@@ -245,11 +285,7 @@ class PluginClient(
             PluginSource.REPLACED -> "本地文件校验不符，正在重新下载"
             PluginSource.LOCAL -> error("本地文件不可用")
         }
-        report(Transfer("$reason ${release.label}", 0, PluginStep.DOWNLOAD, true))
-        val payload = get(ReleasePolicy.url(release.tag), release.size, PluginStep.DOWNLOAD, report,
-            release.assetId?.let(ReleasePolicy::assetApi)) { pct ->
-            report(Transfer("$reason ${release.label}", pct, PluginStep.DOWNLOAD))
-        }
+        val (payload, via) = downloadAsset(release, reason, report)
         report(Transfer("核对 ${release.tag} 的文件大小、架构和 SHA-256", step = PluginStep.VERIFY))
         val saved = try {
             cache.save(release, payload, ::checkActive)
@@ -260,6 +296,87 @@ class PluginClient(
             false
         }
         checkActive()
-        return PluginDownload(release, payload, found.source, saved)
+        return PluginDownload(release, payload, found.source, saved, via)
+    }
+
+    private fun tryMirror(prefix: String, release: PluginRelease, reason: String, report: (Transfer) -> Unit): ByteArray {
+        val host = MirrorPolicy.hostOf(prefix)
+        val url = prefix + ReleasePolicy.url(release.tag)
+        report(Transfer("$reason ${release.label}（镜像 $host）", 0, PluginStep.DOWNLOAD, true))
+        val deadline = nowMs() + 35_000L
+        val bytes = try {
+            request(url, release.size, false, deadline, host) { pct ->
+                report(Transfer("$reason ${release.label}（镜像 $host）", pct, PluginStep.DOWNLOAD))
+            }
+        } catch (_: SSLException) {
+            throw ReleaseProblem("镜像 $host HTTPS 校验失败")
+        } catch (e: IOException) {
+            checkActive()
+            val detail = when (e) {
+                is SocketTimeoutException -> "超时"
+                is UnknownHostException -> "域名解析失败"
+                is TemporaryHttpError -> "HTTP ${e.status}"
+                else -> "连接中断"
+            }
+            throw ReleaseProblem("镜像 $host $detail")
+        }
+        // Always verify mirror bytes against the official GitHub release digest & ELF header.
+        ReleasePolicy.verify(release, bytes)
+        return bytes
+    }
+
+    private fun downloadAsset(release: PluginRelease, reason: String, report: (Transfer) -> Unit): Pair<ByteArray, String?> {
+        val directUrl = ReleasePolicy.url(release.tag)
+        val directAlt = release.assetId?.let(ReleasePolicy::assetApi)
+
+        fun runDirect(verifyHere: Boolean): ByteArray {
+            report(Transfer("$reason ${release.label}", 0, PluginStep.DOWNLOAD, true))
+            val bytes = get(directUrl, release.size, PluginStep.DOWNLOAD, report, directAlt) { pct ->
+                report(Transfer("$reason ${release.label}", pct, PluginStep.DOWNLOAD))
+            }
+            if (verifyHere) ReleasePolicy.verify(release, bytes)
+            return bytes
+        }
+
+        if (mirrors.isEmpty()) {
+            return runDirect(verifyHere = false) to null
+        }
+
+        var lastError: ReleaseProblem? = null
+        val tryDirectFirst = !mirrorFirst
+        if (tryDirectFirst) {
+            try {
+                return runDirect(verifyHere = true) to "GitHub 直连"
+            } catch (e: ReleaseProblem) {
+                if (cancelled) throw e
+                lastError = e
+                report(Transfer("GitHub 直连失败（${e.message}），正在切换镜像源", step = PluginStep.DOWNLOAD, announce = true))
+            }
+        }
+
+        for (prefix in mirrors) {
+            checkActive()
+            val host = MirrorPolicy.hostOf(prefix)
+            try {
+                return tryMirror(prefix, release, reason, report) to "镜像 $host"
+            } catch (e: ReleaseProblem) {
+                if (cancelled) throw e
+                lastError = e
+                report(Transfer("镜像 $host 不可用（${e.message}），尝试下一个源", step = PluginStep.DOWNLOAD, announce = true))
+            }
+        }
+
+        if (!tryDirectFirst) {
+            checkActive()
+            report(Transfer("所有镜像源均不可用，回退 GitHub 官方直连", step = PluginStep.DOWNLOAD, announce = true))
+            try {
+                return runDirect(verifyHere = true) to "GitHub 直连"
+            } catch (e: ReleaseProblem) {
+                if (cancelled) throw e
+                lastError = e
+            }
+        }
+
+        throw lastError ?: ReleaseProblem("所有下载源均失败，请检查网络或更换自定义镜像")
     }
 }

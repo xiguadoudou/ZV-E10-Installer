@@ -18,9 +18,21 @@ internal object PluginInstaller {
         "30110_06.2026060501" to "2.03"
     )
     const val REMOTE_PLUGIN_TMP = "/tmp/jiritsu/libzve10plugin.so"
+    const val REMOTE_SLICES_TMP = "/tmp/jiritsu/_zvp_slices.bin"
+    const val REMOTE_BG_TMP = "/tmp/jiritsu/_zvp_bg.bin"
+    const val REMOTE_BOOT_GUARD = "/tmp/zvp_boot_guard"
     const val TARGET = "/log/libzve10plugin.so"
     const val STAGED = "/log/.zvp_tmp"
     const val PRELOAD_VALUE = "/usr/tool/libmcheckb.so:/log/libzve10plugin.so"
+
+    // Upstream baseline firmware byte anchors (tools/probe_zve10_runtime.py)
+    const val NETSVC_SO_PATH = "/usr/lib/libNetService.so"
+    const val NETSVC_OFFSET = 416440
+    val NETSVC_EXPECT = byteArrayOf(0x90.toByte(), 0xb5.toByte(), 0x95.toByte(), 0xb0.toByte())
+    const val CAUTION_SO_PATH = "/usr/lib/CautionConfig.so"
+    const val CAUTION_OFFSET = 14121188
+    val CAUTION_EXPECT = byteArrayOf(0x20)
+    const val BOOT_GUARD_MAGIC = 0x5A564247 // 'ZVBG'
 
     private val TOOLS = linkedMapOf(
         "sha" to "sha256sum",
@@ -44,6 +56,84 @@ internal object PluginInstaller {
         "v=\$(cat /setting/mode/preload 2>/dev/null) || v=UNKNOWN; echo $tok/preload=\"\$v\"",
         "v=\$(grep '^warm[.]mode=' /setting/kemco.txt 2>/dev/null) || v=UNKNOWN; echo $tok/warm=\"\$v\""
     )
+
+    private fun runtimeDiagLines(tok: String): List<String> = listOf(
+        "v=\$(cat /proc/ssboot/state 2>/dev/null) || v=UNKNOWN; echo $tok/ssboot=\"\$v\"",
+        "v=\$(grep -o 'warm[.]mode=[^ ]*' /proc/cmdline 2>/dev/null | head -n1) || v=UNKNOWN; echo $tok/cmdline_warm=\"\$v\""
+    )
+
+    internal fun parseAnchorBytes(raw: ByteArray): Pair<Boolean, String> {
+        if (raw.size != 5) return false to "固件基线字节长度异常（实收 ${raw.size}/5 字节）"
+        val net = raw.copyOfRange(0, 4)
+        val caution = raw.copyOfRange(4, 5)
+        val netHex = net.joinToString(" ") { "%02x".format(Locale.ROOT, it) }
+        val cautionHex = "%02x".format(Locale.ROOT, caution[0])
+        val netOk = net.contentEquals(NETSVC_EXPECT)
+        val cautionOk = caution.contentEquals(CAUTION_EXPECT)
+        val detail = "libNetService=$netHex(${if (netOk) "OK" else "不符"}) · CautionConfig=$cautionHex(${if (cautionOk) "OK" else "不符"})"
+        return (netOk && cautionOk) to detail
+    }
+
+    internal fun parseBootGuardBytes(raw: ByteArray): BootGuardStatus {
+        if (raw.size < 16) return BootGuardStatus(present = true, magicOk = false)
+        val b = java.nio.ByteBuffer.wrap(raw, 0, 16).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val magic = b.int
+        val ver = b.int
+        val fail = b.int
+        val trip = b.int
+        return BootGuardStatus(
+            present = true,
+            magicOk = magic == BOOT_GUARD_MAGIC,
+            version = ver,
+            failCount = fail,
+            tripCount = trip
+        )
+    }
+
+    private fun verifyFirmwareAnchors(cam: CamSession, requireMatch: Boolean, log: (String) -> Unit): Pair<Boolean, String> {
+        requireMount(cam)
+        val cmd = "(dd if=$NETSVC_SO_PATH bs=1 skip=$NETSVC_OFFSET count=4 2>/dev/null; " +
+            "dd if=$CAUTION_SO_PATH bs=1 skip=$CAUTION_OFFSET count=1 2>/dev/null) > $REMOTE_SLICES_TMP"
+        val (rc, _) = cam.sh(cmd, timeoutMs = 35000L)
+        if (rc != 0) {
+            if (requireMatch) throw LinkError("无法读取原厂固件基线字节（状态 $rc）", "为防止在不兼容固件上误写，已停止。")
+            return false to "读取失败（状态 $rc）"
+        }
+        val raw = try {
+            val (readRc, data) = cam.read(REMOTE_SLICES_TMP)
+            if (readRc != 1L) ByteArray(0) else data
+        } finally {
+            runCatching { cam.jiritsuDelete(REMOTE_SLICES_TMP) }
+        }
+        val (ok, detail) = parseAnchorBytes(raw)
+        log("原厂固件字节锚点 · $detail")
+        if (requireMatch && !ok) {
+            throw LinkError(
+                "固件原厂基线字节校验未通过",
+                "检测到 $detail（期望 90 b5 95 b0 / 20）。此固件可能过旧或已被修改，禁止安装，请先官方升级至 ZV-E10 2.02/2.03。"
+            )
+        }
+        return ok to detail
+    }
+
+    private fun readBootGuard(cam: CamSession, log: (String) -> Unit): BootGuardStatus {
+        val tok = token()
+        val cmd = "if [ -f $REMOTE_BOOT_GUARD ]; then cp $REMOTE_BOOT_GUARD $REMOTE_BG_TMP && echo $tok/bg=1; else echo $tok/bg=0; fi"
+        val (rc, out) = cam.sh(cmd, timeoutMs = 25000L)
+        if (rc != 0 || "$tok/bg=1" !in out) {
+            log("看门狗状态 · 无 /tmp/zvp_boot_guard（健康或未触发）")
+            return BootGuardStatus(present = false)
+        }
+        val raw = try {
+            val (readRc, data) = cam.read(REMOTE_BG_TMP)
+            if (readRc != 1L) ByteArray(0) else data
+        } finally {
+            runCatching { cam.jiritsuDelete(REMOTE_BG_TMP) }
+        }
+        val bg = parseBootGuardBytes(raw)
+        log("看门狗状态 · magicOk=${bg.magicOk} · v${bg.version} · fail=${bg.failCount} · trip=${bg.tripCount}")
+        return bg
+    }
 
     private fun hashLine(tok: String, key: String, applet: String, path: String): String =
         "h=\$($applet $path 2>/dev/null); echo $tok/$key=\$?:\"\$h\""
@@ -130,12 +220,15 @@ internal object PluginInstaller {
         version: String,
         method: String?,
         requireWarm: Boolean,
+        anchor: Pair<Boolean, String>?,
+        bootGuard: BootGuardStatus?,
         log: (String) -> Unit
     ): CameraPluginState {
         val tok = token()
         val lines = mutableListOf("echo $tok/inspect=1")
         lines.addAll(settingsLines(tok))
-        val keys = mutableSetOf("inspect", "mode", "preload", "warm", "target", "temp", "end")
+        lines.addAll(runtimeDiagLines(tok))
+        val keys = mutableSetOf("inspect", "mode", "preload", "warm", "ssboot", "cmdline_warm", "target", "temp", "end")
         val sha = method?.takeIf { it == "sha256sum" || it == "busybox sha256sum" }
         for ((name, path) in listOf("target" to TARGET, "temp" to STAGED)) {
             lines.add(
@@ -183,9 +276,17 @@ internal object PluginInstaller {
         val targetRaw = data.getValue("target")
         val tempRaw = data.getValue("temp")
         val fwLabel = SUPPORTED.getValue(version)
+        val ssboot = data["ssboot"]?.trim()?.takeIf { it.isNotEmpty() && it != "UNKNOWN" }
+        val cmdlineWarm = data["cmdline_warm"]?.trim()?.removePrefix("warm.mode=")?.takeIf { it.isNotEmpty() && it != "UNKNOWN" }
+        if (ssboot != null || cmdlineWarm != null) {
+            log("运行期状态 · ssboot=${ssboot ?: "未知"} · cmdline.warm.mode=${cmdlineWarm ?: "未知"}")
+        }
         val summary = buildString {
             append("固件 $fwLabel · 目标文件${stateLabels[targetRaw]} · 临时副本${stateLabels[tempRaw]}\n")
             append("dmode=$mode · warm.mode=$warm · 加载配置$preload")
+            if (anchor != null) append("\n基线字节：${if (anchor.first) "校验通过" else "异常（${anchor.second}）"}")
+            if (bootGuard?.tripped == true) append("\n⚠️ 看门狗已熔断（trip=${bootGuard.tripCount}，fail=${bootGuard.failCount}）")
+            if (ssboot == "snapshot") append("\n⚠️ 当前处于 WBI 暖启动快照中，安装后务必扣电池真冷启动")
             when {
                 targetRaw == "absent" && (mode == "3p" || config == PRELOAD_VALUE) ->
                     append("\n加载设置与目标文件不一致，请勿重复安装")
@@ -204,29 +305,76 @@ internal object PluginInstaller {
             dmode = mode,
             warmMode = warm,
             preloadState = preload,
-            summary = summary
+            summary = summary,
+            anchorOk = anchor?.first,
+            anchorDetail = anchor?.second,
+            ssbootState = ssboot,
+            cmdlineWarm = cmdlineWarm,
+            bootGuard = bootGuard,
+            preloadRaw = config.takeIf { it != "UNKNOWN" }
         )
     }
 
     fun inspectState(cam: CamSession, check: () -> Unit, log: (String) -> Unit): CameraPluginState {
         val version = readFirmware(cam)
         check()
+        val anchor = verifyFirmwareAnchors(cam, requireMatch = false, log = log)
+        check()
+        val bg = readBootGuard(cam, log)
+        check()
         val tools = probeTools(cam, log)
         check()
-        return readState(cam, version, tools.firstOrNull(), requireWarm = false, log = log)
+        return readState(cam, version, tools.firstOrNull(), requireWarm = false, anchor = anchor, bootGuard = bg, log = log)
     }
 
     fun preflight(cam: CamSession, check: () -> Unit, log: (String) -> Unit): PreflightResult {
         val (version, _) = precheck(cam)
+        check()
+        val anchor = verifyFirmwareAnchors(cam, requireMatch = true, log = log)
+        check()
+        val bg = readBootGuard(cam, log)
         check()
         val tools = probeTools(cam, log)
         val method = tools.firstOrNull()
             ?: throw LinkError("相机没有通过测试的 SHA-256 或逐字节比对工具", "未上传插件。")
         log("本次文件校验使用 $method")
         check()
-        val state = readState(cam, version, method, requireWarm = true, log = log)
+        val state = readState(cam, version, method, requireWarm = true, anchor = anchor, bootGuard = bg, log = log)
         check()
         return PreflightResult(state, method)
+    }
+
+    /**
+     * Safe stock rollback (upstream `--disable-preload` + `--reset-boot-guard`):
+     * restores `dmode=3`, empties `/setting/mode/preload`, removes `/tmp/zvp_boot_guard`, syncs,
+     * and verifies the result. Never touches `/etc/ld.so.preload` or `/setting/kemco.txt`.
+     */
+    fun disablePreload(cam: CamSession, check: () -> Unit, log: (String) -> Unit) {
+        requireMount(cam)
+        check()
+        runSteps(
+            cam,
+            listOf(
+                Triple("mode3", "恢复原厂启动模式（dmode=3）", "change_mode.sh 3"),
+                Triple("clear_preload", "清空 preload 注入配置", "echo -n > /setting/mode/preload"),
+                Triple("clear_bg", "清理开机看门狗计数", "rm -f $REMOTE_BOOT_GUARD"),
+                Triple("synced", "同步文件系统", "sync")
+            ),
+            timeoutMs = 65000L,
+            log = log
+        )
+        check()
+        val tok = token()
+        val lines = mutableListOf("echo $tok/check=1")
+        lines.addAll(settingsLines(tok))
+        lines.add("echo $tok/end=1")
+        val (rc, out) = cam.sh(lines.joinToString("\n"), timeoutMs = 35000L)
+        if (rc != 0) throw LinkError("恢复原厂后复核失败（状态 $rc）")
+        val fields = parseFields(out, tok, setOf("check", "mode", "preload", "warm", "end"), "原厂恢复复核")
+        if (fields["mode"] != "3" || fields["preload"].orEmpty().isNotEmpty()) {
+            throw LinkError("原厂恢复复核不匹配（dmode=${fields["mode"]}，preload=${fields["preload"]}）")
+        }
+        log("原厂恢复复核通过 · dmode=3 · preload 已清空")
     }
 
     private fun runSteps(
@@ -308,6 +456,7 @@ internal object PluginInstaller {
         if (blob.isEmpty() || sha256Hex(blob) != expectedSha) {
             throw LinkError("插件内容与本次发布摘要不符")
         }
+        ElfAbiVerifier.requireValid(blob)
         if (method !in TOOLS.values) throw LinkError("未选择可用的校验工具")
         requireMount(cam)
         check()
@@ -340,6 +489,7 @@ internal object PluginInstaller {
             cam,
             listOf(
                 Triple("moved", "替换目标文件", "mv -f $STAGED $TARGET"),
+                Triple("clear_bg", "清理旧看门狗计数", "rm -f $REMOTE_BOOT_GUARD"),
                 Triple("synced", "文件同步", "sync"),
                 Triple("installed", "应用加载配置", "change_mode.sh p $PRELOAD_VALUE")
             ),

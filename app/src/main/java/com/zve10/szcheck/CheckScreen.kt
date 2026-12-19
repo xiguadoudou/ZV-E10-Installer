@@ -38,10 +38,13 @@ private val Phase.isResult get() = this == Phase.PASSED || this == Phase.STOPPED
 fun CheckScreen(
     state: CheckUi,
     onSelectMode: (InstallMode) -> Unit,
+    onSelectDownloadMode: (DownloadMode) -> Unit,
+    onCustomMirrorChange: (String) -> Unit,
     onRefreshEnv: () -> Unit,
     onOpenShizuku: () -> Unit,
     onInstall: () -> Unit,
     onInspect: () -> Unit,
+    onRollback: () -> Unit,
     onConfirmInstall: () -> Unit,
     onDeclineInstall: () -> Unit,
     onStop: () -> Unit,
@@ -90,10 +93,13 @@ fun CheckScreen(
                         HomeContent(
                             state = state,
                             onSelectMode = onSelectMode,
+                            onSelectDownloadMode = onSelectDownloadMode,
+                            onCustomMirrorChange = onCustomMirrorChange,
                             onRefreshEnv = onRefreshEnv,
                             onOpenShizuku = onOpenShizuku,
                             onRestoreUsb = onRestoreUsb,
-                            onClearPending = onClearPending
+                            onClearPending = onClearPending,
+                            onRollback = onRollback
                         )
                     } else {
                         SessionContent(
@@ -145,6 +151,7 @@ private fun Header(state: CheckUi) {
             Text(
                 when {
                     state.phase == Phase.IDLE -> "插件安装器"
+                    state.rollbackOnly -> "恢复原厂引导"
                     state.inspectOnly -> "机内插件检查"
                     else -> "插件安装 · ${if (state.mode == InstallMode.SHIZUKU) "Shizuku" else "Root"}"
                 },
@@ -162,10 +169,13 @@ private fun Header(state: CheckUi) {
 private fun HomeContent(
     state: CheckUi,
     onSelectMode: (InstallMode) -> Unit,
+    onSelectDownloadMode: (DownloadMode) -> Unit,
+    onCustomMirrorChange: (String) -> Unit,
     onRefreshEnv: () -> Unit,
     onOpenShizuku: () -> Unit,
     onRestoreUsb: () -> Unit,
-    onClearPending: () -> Unit
+    onClearPending: () -> Unit,
+    onRollback: () -> Unit
 ) {
     val env = state.env
     if (state.restoreNeeded) {
@@ -293,7 +303,142 @@ private fun HomeContent(
         }
     }
 
+    DownloadSourceCard(
+        mode = state.downloadMode,
+        customMirror = state.customMirror,
+        onSelect = onSelectDownloadMode,
+        onCustomChange = onCustomMirrorChange
+    )
+
+    SafetyAndRecoveryCard(
+        enabled = !state.restoreNeeded,
+        onRollback = onRollback
+    )
+
     ModeComparisonCard()
+}
+
+@Composable
+private fun SafetyAndRecoveryCard(enabled: Boolean, onRollback: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Surface(shape = cardShape, color = Color.White) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("安全兜底与原厂恢复", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("ZVE10-Plugin 红线护栏 · 零电脑卸载 · 一键停用引导", fontSize = 12.sp, color = palette.onSurfaceVariant)
+                }
+                Text(if (expanded) "收起" else "展开", color = palette.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (expanded) {
+                HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                val items = listOf(
+                    "SD 卡零电脑彻底卸载" to "在 SD 卡根目录新建空文件 ZVP_UNINSTALL（不带后缀）并插卡开机一次，插件会自动回滚 NVRAM Backup、删配置与 .so 并恢复 dmode=3。",
+                    "SD 卡临时禁用开关" to "在 SD 卡根目录新建空文件 ZVP_OFF，开机时插件会自动拦截启动；删掉该文件即恢复。",
+                    "机内安全复位" to "相机菜单「系统 → 安全复位」连续点两次，可重置全部运行开关与 NVRAM Backup 键值（保留插件本体）。",
+                    "开机看门狗自熔断" to "内置 zvp_boot_guard，连续 2 次异常会自动还原 dmode=3 并清空 preload；且始终可用索尼官方固件升级器重刷原厂固件。",
+                    "本应用硬性红线" to "严禁写入 /etc/ld.so.preload 或盲改 /setting/kemco.txt；强制校验原厂基线字节（libNetService / CautionConfig）与 ARMv7 软浮点 / GLIBC <= 2.11.2 ABI；所有写入必须经前置体检与人工确认。"
+                )
+                items.forEach { (k, v) ->
+                    Column(Modifier.padding(vertical = 3.dp)) {
+                        Text("• $k", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(v, fontSize = 12.sp, lineHeight = 17.sp, color = palette.onSurfaceVariant, modifier = Modifier.padding(start = 10.dp))
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onRollback,
+                    enabled = enabled,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("安全停用插件（恢复原厂 dmode=3）", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Text(
+                    "免费开源项目（GPL-3.0），基于 nolan2628/ZVE10-Plugin，严禁任何形式的商业打包与收费倒卖。",
+                    fontSize = 11.sp, lineHeight = 16.sp, color = palette.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadSourceCard(
+    mode: DownloadMode,
+    customMirror: String,
+    onSelect: (DownloadMode) -> Unit,
+    onCustomChange: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var draft by remember(customMirror) { mutableStateOf(customMirror) }
+    val valid = draft.isBlank() || MirrorPolicy.normalize(draft) != null
+    Surface(shape = cardShape, color = Color.White) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("插件下载源", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        mode.label + if (customMirror.isNotBlank() && mode != DownloadMode.DIRECT_ONLY) " · 已设自定义镜像" else "",
+                        fontSize = 12.sp, color = palette.onSurfaceVariant
+                    )
+                }
+                Text(if (expanded) "收起" else "设置", color = palette.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (expanded) {
+                HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                DownloadMode.entries.forEach { item ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onSelect(item) }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RadioButton(selected = mode == item, onClick = null)
+                        Column(Modifier.weight(1f)) {
+                            Text(item.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(item.desc, fontSize = 12.sp, color = palette.onSurfaceVariant)
+                        }
+                    }
+                }
+                if (mode != DownloadMode.DIRECT_ONLY) {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = {
+                            draft = it
+                            if (it.isBlank() || MirrorPolicy.normalize(it) != null) {
+                                onCustomChange(MirrorPolicy.normalize(it) ?: "")
+                            }
+                        },
+                        label = { Text("自定义镜像前缀（可选）", fontSize = 13.sp) },
+                        placeholder = { Text("例如 https://ghfast.top/", fontSize = 13.sp) },
+                        isError = !valid,
+                        supportingText = {
+                            Text(
+                                if (valid) "内置镜像：ghfast.top / gh-proxy.com / ghproxy.net / hk.gh-proxy.com（留空即用内置）"
+                                else "请输入有效的 https:// 地址（不含查询参数或端口）",
+                                fontSize = 11.sp
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Text(
+                    "安全说明：版本号与 SHA-256 始终从 GitHub 官方 API 获取；镜像仅用于加速下载文件本体，下载后必须通过完整 SHA-256 与 ARM ELF 校验才可使用。",
+                    fontSize = 11.sp, lineHeight = 16.sp, color = palette.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -481,29 +626,76 @@ private fun StatusBanner(state: CheckUi) {
 @Composable
 private fun ConfirmCard(state: CheckUi) {
     val ps = state.pluginState ?: return
-    val rel = state.targetRelease ?: return
+    val rel = state.targetRelease
     val min = state.confirmSeconds / 60
     val sec = state.confirmSeconds % 60
     Surface(shape = cardShape, color = Color.White) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("安装前核对", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(if (state.rollbackOnly) "恢复原厂引导前核对" else "安装前核对", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Text(String.format(Locale.US, "剩余 %02d:%02d", min, sec), fontFamily = FontFamily.Monospace, color = palette.primary, fontWeight = FontWeight.Bold)
             }
             HorizontalDivider()
             Text("机身固件：${ps.firmware}${if (ps.firmwareRaw.isNotBlank()) "（${ps.firmwareRaw}）" else ""}", fontSize = 14.sp)
             Text("启动设置：dmode=${ps.dmode} · warm.mode=${ps.warmMode} · 加载配置${ps.preloadState}", fontSize = 13.sp, color = palette.onSurfaceVariant)
-            Text("当前插件：${state.preInstallLabel ?: state.pluginLabel ?: "未知"}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            HorizontalDivider()
-            Text("本次目标：${rel.label}", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.primary)
-            Text("文件大小：${String.format(Locale.US, "%,d", rel.size)} 字节", fontSize = 13.sp, color = palette.onSurfaceVariant)
-            Text("SHA-256：${rel.sha256.take(16)}…${rel.sha256.takeLast(12)}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = palette.onSurfaceVariant)
-            Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFFFE8BB), contentColor = Color(0xFF613607)) {
+            ps.anchorOk?.let { ok ->
                 Text(
-                    if (state.sameInstalled) "相机已安装相同版本且配置匹配。通常点下方「结束连接，不安装」即可；确需重装请勾选下方风险确认。"
-                    else "写入会修改相机 /log/libzve10plugin.so 与启动加载配置。请确认电量充足、已备份设置；开始后切勿拔线、断电、操作相机或切后台。",
-                    fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.fillMaxWidth().padding(12.dp)
+                    "原厂基线字节：${if (ok) "校验通过" else "异常"}（${ps.anchorDetail.orEmpty()}）",
+                    fontSize = 12.sp,
+                    color = if (ok) Color(0xFF0B5D3B) else Color(0xFF8C1D18),
+                    fontWeight = FontWeight.SemiBold
                 )
+            }
+            if (ps.ssbootState != null || ps.cmdlineWarm != null) {
+                Text(
+                    "运行期快照：ssboot=${ps.ssbootState ?: "未知"} · cmdline.warm=${ps.cmdlineWarm ?: "未知"}",
+                    fontSize = 12.sp, color = palette.onSurfaceVariant
+                )
+            }
+            ps.bootGuard?.let { bg ->
+                val bgText = when {
+                    !bg.present -> "看门狗（boot_guard）：健康 / 无异常记录"
+                    bg.tripped -> "⚠️ 看门狗已熔断（trip=${bg.tripCount}, fail=${bg.failCount}）"
+                    else -> "看门狗（boot_guard）：fail=${bg.failCount}, trip=${bg.tripCount}"
+                }
+                Text(bgText, fontSize = 12.sp, color = if (bg.tripped) Color(0xFF8C1D18) else palette.onSurfaceVariant, fontWeight = if (bg.tripped) FontWeight.Bold else FontWeight.Normal)
+            }
+            Text("当前插件：${state.preInstallLabel ?: state.pluginLabel ?: "未知"}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            if (ps.preloadRaw != null && ps.preloadRaw.isNotBlank() && ps.preloadRaw != PluginInstaller.PRELOAD_VALUE) {
+                Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFFFD8D6), contentColor = Color(0xFF6E1111)) {
+                    Text(
+                        "⚠️ 检测到非标准 preload 配置：${ps.preloadRaw}（可能存在其他共存 Mod，覆盖前请确认）。",
+                        fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.fillMaxWidth().padding(10.dp)
+                    )
+                }
+            }
+            if (ps.ssbootState == "snapshot" || ps.cmdlineWarm == "2") {
+                Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFFFE8BB), contentColor = Color(0xFF613607)) {
+                    Text(
+                        "提示：机身当前处于 WBI 暖启动快照状态，完成后务必关机并拔电池 ≥ 10 秒完成真冷启动。",
+                        fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.fillMaxWidth().padding(10.dp)
+                    )
+                }
+            }
+            if (!state.rollbackOnly && rel != null) {
+                HorizontalDivider()
+                Text("本次目标：${rel.label}", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.primary)
+                Text("文件大小：${String.format(Locale.US, "%,d", rel.size)} 字节 · ARMv7 软浮点 / GLIBC ABI 校验通过", fontSize = 12.sp, color = palette.onSurfaceVariant)
+                Text("SHA-256：${rel.sha256.take(16)}…${rel.sha256.takeLast(12)}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = palette.onSurfaceVariant)
+                Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFFFE8BB), contentColor = Color(0xFF613607)) {
+                    Text(
+                        if (state.sameInstalled) "相机已安装相同版本且配置匹配。通常点下方「结束连接，不安装」即可；确需重装请勾选下方风险确认。"
+                        else "写入会修改相机 /log/libzve10plugin.so 与启动加载配置（绝不触碰 /etc/ld.so.preload 或 kemco.txt）。请确认电量充足、已备份设置；开始后切勿拔线、断电、操作相机或切后台。",
+                        fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.fillMaxWidth().padding(12.dp)
+                    )
+                }
+            } else if (state.rollbackOnly) {
+                Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFFFE8BB), contentColor = Color(0xFF613607)) {
+                    Text(
+                        "此操作将执行 change_mode.sh 3、清空 /setting/mode/preload 并清理 /tmp/zvp_boot_guard。若曾开启 5GHz Wi-Fi / 拨杆重映射 / 4.9K 超采，建议先在机内点「安全复位」或用 SD 卡 ZVP_UNINSTALL 彻底回滚。",
+                        fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.fillMaxWidth().padding(12.dp)
+                    )
+                }
             }
         }
     }
@@ -520,9 +712,27 @@ private fun SuccessCard(state: CheckUi) {
                 Text("固件版本：${ps.firmware}", fontSize = 14.sp)
                 Text("插件识别：${state.pluginLabel ?: "未知"}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Text("dmode=${ps.dmode} · warm.mode=${ps.warmMode} · 加载配置${ps.preloadState}", fontSize = 13.sp, color = palette.onSurfaceVariant)
+                ps.anchorOk?.let { ok ->
+                    Text(
+                        "原厂基线字节：${if (ok) "通过" else "不符"}（${ps.anchorDetail.orEmpty()}）",
+                        fontSize = 12.sp, color = if (ok) Color(0xFF0B5D3B) else Color(0xFF8C1D18), fontWeight = FontWeight.SemiBold
+                    )
+                }
+                if (ps.ssbootState != null || ps.cmdlineWarm != null) {
+                    Text("WBI 快照：ssboot=${ps.ssbootState ?: "未知"} · cmdline.warm=${ps.cmdlineWarm ?: "未知"}", fontSize = 12.sp, color = palette.onSurfaceVariant)
+                }
+                ps.bootGuard?.let { bg ->
+                    val txt = if (!bg.present) "看门狗：健康 / 无记录" else "看门狗：fail=${bg.failCount} · trip=${bg.tripCount}"
+                    Text(txt, fontSize = 12.sp, color = if (bg.tripped) Color(0xFF8C1D18) else palette.onSurfaceVariant)
+                }
                 if (ps.sha256.isNotBlank()) {
                     Text("SHA-256：${ps.sha256}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = palette.onSurfaceVariant)
                 }
+            } else if (state.rollbackOnly) {
+                Text("已恢复原厂引导", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = palette.primary)
+                HorizontalDivider()
+                Text("dmode=3 · preload 已清空 · 看门狗计数已清理。", fontSize = 14.sp)
+                Text("请安全弹出存储后关机并取出电池至少 5 秒完成冷启动；开机后即恢复纯原厂行为。", fontSize = 13.sp, color = palette.onSurfaceVariant)
             } else if (!state.inspectOnly && state.targetRelease != null) {
                 Text("升级摘要", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 HorizontalDivider()
@@ -655,10 +865,17 @@ private fun ActionBar(
                             Text("我已阅读风险提示，确认电量充足且已备份相机设置", fontSize = 13.sp, lineHeight = 18.sp)
                         }
                         Button(onClick = onConfirmInstall, enabled = riskAck, modifier = btn, shape = shape) {
-                            Text(if (state.sameInstalled) "仍要重新安装" else "已备份，开始安装", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                when {
+                                    state.rollbackOnly -> "确认恢复原厂引导（dmode=3）"
+                                    state.sameInstalled -> "仍要重新安装"
+                                    else -> "已备份，开始安装"
+                                },
+                                fontSize = 16.sp, fontWeight = FontWeight.SemiBold
+                            )
                         }
                         OutlinedButton(onClick = onDeclineInstall, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp), shape = shape) {
-                            Text("结束连接，不安装", fontSize = 15.sp)
+                            Text(if (state.rollbackOnly) "结束连接，不修改" else "结束连接，不安装", fontSize = 15.sp)
                         }
                     }
                     state.running -> OutlinedButton(onClick = onStop, modifier = btn, shape = shape) {

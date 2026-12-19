@@ -454,7 +454,8 @@ internal class RootRun(
                     emit(ui)
                 }
                 download = dl
-                val status = "手机插件缓存 · ${dl.release.label} · ${dl.source.label} · 校验通过"
+                val viaNote = dl.via?.let { "（$it）" }.orEmpty()
+                val status = "手机插件缓存 · ${dl.release.label} · ${dl.source.label}$viaNote · 校验通过"
                 ui = ui.copy(phonePlugin = status, targetRelease = dl.release)
                 log(status)
             }

@@ -1,0 +1,139 @@
+package com.zve10.szcheck
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+class SecurityGuardrailTest {
+
+    private fun baseElf(eFlags: Int = 0x05000200): ByteArray {
+        val b = ByteArray(64)
+        byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 1, 1, 1).copyInto(b)
+        val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+        bb.putShort(16, 3)  // ET_DYN
+        bb.putShort(18, 40) // EM_ARM
+        bb.putInt(36, eFlags)
+        return b
+    }
+
+    @Test
+    fun elfVerifierAcceptsSoftFloatEabi5AndRejectsHardFloatOrWrongEabi() {
+        assertTrue(ElfAbiVerifier.check(baseElf(0x05000200)).isEmpty())
+        assertTrue(ElfAbiVerifier.check(baseElf(0x05000000)).isEmpty())
+
+        val hard = ElfAbiVerifier.check(baseElf(0x05000400))
+        assertTrue(hard.any { "hard-float" in it })
+
+        val badEabi = ElfAbiVerifier.check(baseElf(0x04000200))
+        assertTrue(badEabi.any { "EABI" in it })
+    }
+
+    @Test
+    fun elfVerifierRejectsGlibcAbove2112() {
+        assertFalse(ElfAbiVerifier.isGlibcAboveLimit("GLIBC_2.4"))
+        assertFalse(ElfAbiVerifier.isGlibcAboveLimit("GLIBC_2.11"))
+        assertFalse(ElfAbiVerifier.isGlibcAboveLimit("GLIBC_2.11.2"))
+        assertTrue(ElfAbiVerifier.isGlibcAboveLimit("GLIBC_2.11.3"))
+        assertTrue(ElfAbiVerifier.isGlibcAboveLimit("GLIBC_2.12"))
+        assertTrue(ElfAbiVerifier.isGlibcAboveLimit("GLIBC_2.28"))
+        assertTrue(ElfAbiVerifier.isGlibcAboveLimit("GLIBC_3.0"))
+        assertFalse(ElfAbiVerifier.isGlibcAboveLimit("GCC_3.5"))
+    }
+
+    @Test
+    fun elfVerifierChecksDynamicRwSegmentAndForbiddenNeededLibs() {
+        // Build a tiny ELF32 with 1 PT_LOAD (read-only, PF_R=4), .dynstr, and .dynamic
+        val dynstr = "\u0000libc.so.6\u0000libstdc++.so.6\u0000".toByteArray(Charsets.US_ASCII)
+        val dynOff = 128
+        val strOff = 192
+        val shOff = 256
+        val phOff = 52
+        val total = shOff + 40 * 3
+        val bytes = ByteArray(total)
+        byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 1, 1, 1).copyInto(bytes)
+        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        bb.putShort(16, 3)  // ET_DYN
+        bb.putShort(18, 40) // EM_ARM
+        bb.putInt(28, phOff)
+        bb.putInt(32, shOff)
+        bb.putInt(36, 0x05000200)
+        bb.putShort(42, 32) // e_phentsize
+        bb.putShort(44, 1)  // e_phnum
+        bb.putShort(46, 40) // e_shentsize
+        bb.putShort(48, 3)  // e_shnum
+
+        // PT_LOAD covering [0..0x1000) with PF_R (4, NOT writable!)
+        bb.putInt(phOff + 0, 1) // PT_LOAD
+        bb.putInt(phOff + 8, 0) // p_vaddr
+        bb.putInt(phOff + 20, 0x1000) // p_memsz
+        bb.putInt(phOff + 24, 4) // PF_R only
+
+        // .dynstr at strOff
+        dynstr.copyInto(bytes, strOff)
+        // .dynamic entries: DT_NEEDED(libstdc++.so.6) + DT_NULL
+        bb.putInt(dynOff + 0, 1) // DT_NEEDED
+        bb.putInt(dynOff + 4, 11) // offset of "libstdc++.so.6"
+        bb.putInt(dynOff + 8, 0) // DT_NULL
+
+        // Section 1: SHT_STRTAB (.dynstr)
+        val s1 = shOff + 40
+        bb.putInt(s1 + 4, 3) // SHT_STRTAB
+        bb.putInt(s1 + 16, strOff)
+        bb.putInt(s1 + 20, dynstr.size)
+
+        // Section 2: SHT_DYNAMIC (.dynamic), link = 1
+        val s2 = shOff + 80
+        bb.putInt(s2 + 4, 6) // SHT_DYNAMIC
+        bb.putInt(s2 + 12, dynOff) // sh_addr inside PT_LOAD
+        bb.putInt(s2 + 16, dynOff)
+        bb.putInt(s2 + 20, 16)
+        bb.putInt(s2 + 24, 1) // sh_link = .dynstr
+
+        val errs = ElfAbiVerifier.check(bytes)
+        assertTrue("Expected non-writable .dynamic error, got $errs", errs.any { ".dynamic" in it })
+        assertTrue("Expected stdc++ error, got $errs", errs.any { "stdc++" in it })
+
+        // Make PT_LOAD writable (PF_R | PF_W = 6) and point DT_NEEDED to libc.so.6 (offset 1)
+        bb.putInt(phOff + 24, 6)
+        bb.putInt(dynOff + 4, 1)
+        assertTrue(ElfAbiVerifier.check(bytes).isEmpty())
+    }
+
+    @Test
+    fun firmwareAnchorsAndBootGuardParsing() {
+        val good = byteArrayOf(0x90.toByte(), 0xb5.toByte(), 0x95.toByte(), 0xb0.toByte(), 0x20)
+        assertTrue(PluginInstaller.parseAnchorBytes(good).first)
+
+        val badCaution = byteArrayOf(0x90.toByte(), 0xb5.toByte(), 0x95.toByte(), 0xb0.toByte(), 0x21)
+        assertFalse(PluginInstaller.parseAnchorBytes(badCaution).first)
+
+        val badLen = byteArrayOf(0x90.toByte(), 0xb5.toByte())
+        assertFalse(PluginInstaller.parseAnchorBytes(badLen).first)
+
+        val bgBytes = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(PluginInstaller.BOOT_GUARD_MAGIC)
+            .putInt(1)
+            .putInt(2)
+            .putInt(1)
+            .array()
+        val bg = PluginInstaller.parseBootGuardBytes(bgBytes)
+        assertTrue(bg.present && bg.magicOk && bg.tripped)
+        assertEquals(2, bg.failCount)
+        assertEquals(1, bg.tripCount)
+    }
+
+    @Test
+    fun failureGuideCoversAnchorAndWarmModeAndAbi() {
+        val anchor = FailureGuide.build(InstallMode.SHIZUKU, Phase.INST_PRECHECK, "固件原厂基线字节校验未通过", "", false, false, false)
+        assertTrue(anchor.headline.contains("基线字节"))
+
+        val abi = FailureGuide.build(InstallMode.SHIZUKU, Phase.INST_PLUGIN, "插件 ELF/ABI 校验未通过", "", false, false, false)
+        assertTrue(abi.headline.contains("ABI"))
+
+        val warm = FailureGuide.build(InstallMode.SHIZUKU, Phase.INST_PRECHECK, "启动设置不符合要求（warm.mode=2）", "", false, false, false)
+        assertTrue(warm.steps.any { "--enable-coldboot" in it })
+    }
+}

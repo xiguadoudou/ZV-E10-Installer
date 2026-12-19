@@ -30,6 +30,7 @@ class PluginClientTest {
         byteArrayOf(127,69,76,70,1,1,1).copyInto(a)
         a[16] = 3
         a[18] = 40
+        a[39] = 5 // EABI5 soft-float
     }
     private val tag = "v9.12.1"
     private val official = ReleasePolicy.url(tag)

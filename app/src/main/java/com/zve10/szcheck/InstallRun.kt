@@ -24,8 +24,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  *     Install mode: run preflight, enter INST_READY and wait up to 10 minutes for the user
  *     to confirm the one-time nonce token, then write + verify with retries disabled.
  */
+enum class RunAction { INSTALL, INSPECT, DISABLE_PRELOAD }
+
 internal class InstallRun(
-    private val inspectOnly: Boolean,
+    private val action: RunAction,
     private val bridge: Bridge,
     private val mscPort: Port,
     private val senserPort: SenserPort,
@@ -42,12 +44,15 @@ internal class InstallRun(
     private val onFinish: (uncertain: Boolean, installed: PluginRelease?) -> Unit = { _, _ -> },
     private val emit: (CheckUi) -> Unit
 ) {
+    private val inspectOnly get() = action == RunAction.INSPECT
+    private val rollbackOnly get() = action == RunAction.DISABLE_PRELOAD
     private val start = clock()
     private val rng = SecureRandom()
     private var ui = CheckUi(
         mode = InstallMode.SHIZUKU,
         install = true,
         inspectOnly = inspectOnly,
+        rollbackOnly = rollbackOnly,
         phase = Phase.SHIZUKU,
         title = "正在检查 Shizuku 权限",
         detail = ""
@@ -337,19 +342,24 @@ internal class InstallRun(
         cam: CamSession,
         state: CameraPluginState,
         label: String,
-        release: PluginRelease
+        release: PluginRelease?
     ): Boolean {
         val token = ByteArray(16).also { rng.nextBytes(it) }
             .joinToString("") { "%02x".format(Locale.ROOT, it) }
         val deferred = CompletableDeferred<String?>()
         confirmation = deferred
         val deadline = clock() + 600_000L // 10 minutes
-        val same = state.target == "file" && state.configured == true &&
+        val same = release != null && state.target == "file" && state.configured == true &&
             state.sha256.isNotBlank() && state.sha256 == release.sha256
         ui = ui.copy(
             phase = Phase.INST_READY,
-            title = if (same) "插件已是本次版本" else "核对版本并确认安装",
-            detail = "请核对相机固件与插件版本。确认窗口 10 分钟，超时将自动结束连接。",
+            title = when {
+                rollbackOnly -> "确认恢复原厂引导（dmode=3）"
+                same -> "插件已是本次版本"
+                else -> "核对版本并确认安装"
+            },
+            detail = if (rollbackOnly) "仅恢复 dmode=3、清空 preload 并清理看门狗，不触碰 /etc/ld.so.preload 或 kemco.txt。确认窗口 10 分钟。"
+                else "请核对相机固件、基线字节与插件版本。确认窗口 10 分钟，超时将自动结束连接。",
             pluginState = state,
             preInstallLabel = label,
             pluginLabel = label,
@@ -430,14 +440,15 @@ internal class InstallRun(
 
             // 2. Fetch / verify latest plugin (install mode only)
             var download: PluginDownload? = null
-            if (!inspectOnly) {
+            if (action == RunAction.INSTALL) {
                 show(Phase.INST_PLUGIN, "正在检查最新插件", "暂时不要接线。若本地已有同版本且 SHA-256 一致，将直接使用缓存。")
                 val dl = loadPlugin { status ->
                     ui = ui.copy(phonePlugin = status)
                     emit(ui)
                 }
                 download = dl
-                val status = "手机插件缓存 · ${dl.release.label} · ${dl.source.label} · 校验通过"
+                val viaNote = dl.via?.let { "（$it）" }.orEmpty()
+                val status = "手机插件缓存 · ${dl.release.label} · ${dl.source.label}$viaNote · 校验通过"
                 ui = ui.copy(phonePlugin = status, targetRelease = dl.release)
                 log(status)
             }
@@ -521,7 +532,35 @@ internal class InstallRun(
                         if (!handle.descriptorOk()) throw LinkError("原 0336 连接描述符变化")
                     }
 
-                    if (inspectOnly) {
+                    if (rollbackOnly) {
+                        show(Phase.INST_PRECHECK, "正在读取当前启动配置与插件状态", "确认后再恢复原厂 dmode=3。")
+                        val state = PluginInstaller.inspectState(cam, checkLink, ::log)
+                        val label = catalog.describe(state, null)
+                        ui = ui.copy(camera = CameraInfo("ZV-E10", state.firmware))
+                        val proceed = waitForUserConfirmation(svcNode, handle, cam, state, label, null)
+                        if (!proceed) {
+                            val advice = FailureGuide.build(InstallMode.SHIZUKU, Phase.INST_READY, "已结束连接，未修改设置", "", false, false, suFound)
+                            ui = ui.copy(advice = advice)
+                            show(Phase.STOPPED, "已结束连接，未修改设置", "相机启动配置保持原样。")
+                            onFinish(false, null)
+                        } else {
+                            writing = true
+                            cam.writing = true
+                            show(Phase.INST_WRITE, "正在恢复原厂引导（dmode=3）", "请勿拔线或断电。")
+                            PluginInstaller.disablePreload(cam, checkLink, ::log)
+                            ui = ui.copy(
+                                pluginState = state.copy(configured = false, dmode = "3", preloadState = "未读到", bootGuard = BootGuardStatus(present = false)),
+                                pluginLabel = "已停用插件引导（dmode=3）"
+                            )
+                            show(
+                                Phase.PASSED,
+                                "已恢复原厂引导（dmode=3）",
+                                "已清空 /setting/mode/preload 并清理看门狗计数。\n" +
+                                    "请安全弹出存储后关机取电池 5 秒冷启动。如需同步清除 .so 本体与回滚 NVRAM Backup，可在 SD 卡根目录新建空文件 ZVP_UNINSTALL 开机一次。"
+                            )
+                            onFinish(false, null)
+                        }
+                    } else if (inspectOnly) {
                         show(Phase.INST_PRECHECK, "正在检查相机插件与启动配置", "只读检查，不会修改相机文件或设置。")
                         val state = PluginInstaller.inspectState(cam, checkLink, ::log)
                         val label = catalog.describe(state, null)
