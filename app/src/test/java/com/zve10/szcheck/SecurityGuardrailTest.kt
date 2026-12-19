@@ -203,4 +203,103 @@ class SecurityGuardrailTest {
         assertEquals("/setting/zvp/libzve10plugin.so", m2.targetPath)
         assertEquals("/setting/zvp", m2.targetDir)
     }
+
+    @Test
+    fun waitIdleFallsBackToSettleWaitOnlyWhenKernelCountersDeniedInitially() = kotlinx.coroutines.runBlocking {
+        val node = Node("/dev/bus/usb/001/003", MSC)
+        val target = Target("public:8:97", "AABB-1234")
+        val mountedRow = "public:8:97 mounted AABB-1234\n"
+        val mountedLocal = listOf(LocalVolume("AABB-1234", true, "mounted", false, false))
+        var now = 1000L
+        var bindCalls = 0
+        val logs = mutableListOf<String>()
+        val fakeMsc = object : Port {
+            override fun supported() = true
+            override fun devices() = listOf(node)
+            override fun granted(n: Node) = n == node
+            override fun request(n: Node) = object : Ticket { override val answered = true; override fun close() {} }
+            override suspend fun inspect(n: Node, log: (String) -> Unit) {}
+            override fun openProbe(n: Node): ProbeLink = error("unused")
+        }
+        val fakeSenser = object : SenserPort {
+            override fun supported() = true
+            override fun singleTarget(): Node? = null
+            override fun allCount() = 1
+            override fun granted(n: Node) = false
+            override fun request(n: Node) = object : Ticket { override val answered = true; override fun close() {} }
+            override fun openService(n: Node, log: (String) -> Unit): SenserHandle = error("unused")
+        }
+        val fakeWatch = object : Notices {
+            override val notice = Notice.NONE
+            override fun close() {}
+        }
+
+        // Case 1: SELinux denies counters on first read (Xiaomi HyperOS / Android 16) -> 6s settle fallback + 2nd bindDisk
+        val deniedBridge = object : Bridge {
+            override suspend fun authorize(log: (String) -> Unit) = 2000
+            override suspend fun listing() = mountedRow
+            override suspend fun bindDisk(n: Node, t: Target) { bindCalls++ }
+            override suspend fun counters(t: Target): List<Long> = throw LinkError("无法读取整盘读写计数，未请求弹出")
+            override suspend fun eject(t: Target, finalGuard: () -> Unit) {}
+            override fun checkSession() {}
+        }
+        val run1 = InstallRun(
+            action = RunAction.INSPECT,
+            bridge = deniedBridge,
+            mscPort = fakeMsc,
+            senserPort = fakeSenser,
+            local = { mountedLocal },
+            listen = { fakeWatch },
+            loadPlugin = { error("unused") },
+            keys = SenserKeys(List(3) { ByteArray(20) }, List(3) { ByteArray(32) }),
+            payload = ByteArray(0),
+            catalog = VersionCatalog.parse(""),
+            front = { true },
+            clock = { now },
+            pause = { ms -> now += ms },
+            emit = { ui -> logs.clear(); logs.addAll(ui.logs) }
+        )
+        run1.waitIdle(node, target, fakeWatch)
+        assertEquals(1, bindCalls)
+        assertTrue(now >= 7000L)
+        assertTrue(logs.any { "6 秒静置等待" in it })
+
+        // Case 2: Counters worked initially and then failed mid-run -> must still fail closed!
+        var countCalls = 0
+        val brokenMidRunBridge = object : Bridge {
+            override suspend fun authorize(log: (String) -> Unit) = 2000
+            override suspend fun listing() = mountedRow
+            override suspend fun bindDisk(n: Node, t: Target) {}
+            override suspend fun counters(t: Target): List<Long> {
+                countCalls++
+                if (countCalls == 1) return List(17) { 0L }
+                throw LinkError("原计数来源已不可读 · 内核磁盘计数表（diskstats）")
+            }
+            override suspend fun eject(t: Target, finalGuard: () -> Unit) {}
+            override fun checkSession() {}
+        }
+        val run2 = InstallRun(
+            action = RunAction.INSPECT,
+            bridge = brokenMidRunBridge,
+            mscPort = fakeMsc,
+            senserPort = fakeSenser,
+            local = { mountedLocal },
+            listen = { fakeWatch },
+            loadPlugin = { error("unused") },
+            keys = SenserKeys(List(3) { ByteArray(20) }, List(3) { ByteArray(32) }),
+            payload = ByteArray(0),
+            catalog = VersionCatalog.parse(""),
+            front = { true },
+            clock = { now },
+            pause = { ms -> now += ms },
+            emit = {}
+        )
+        var failed = false
+        try {
+            run2.waitIdle(node, target, fakeWatch)
+        } catch (e: LinkError) {
+            failed = "原计数来源已不可读" in (e.message ?: "")
+        }
+        assertTrue(failed)
+    }
 }

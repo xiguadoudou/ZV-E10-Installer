@@ -173,11 +173,45 @@ internal class InstallRun(
         throw LinkError("等待读取相机存储超时", "请确认相机内已插入 SD 卡，且 USB 连接模式为「大容量存储」。")
     }
 
-    private suspend fun waitIdle(node: Node, target: Target, watch: Notices) {
+    private suspend fun waitSettleFallback(
+        node: Node,
+        target: Target,
+        guard: () -> Unit
+    ) {
+        val settleMs = 6000L
+        log("系统限制读取内核磁盘计数（SELinux），改用 6 秒静置等待后由系统安全弹出")
+        val begin = clock()
+        val end = begin + settleMs
+        var lastDisplay = -1L
+        while (clock() < end) {
+            currentCoroutineContext().ensureActive()
+            guard()
+            val left = ((end - clock() + 999) / 1000).coerceAtLeast(1L)
+            if (left != lastDisplay) {
+                lastDisplay = left
+                ui = ui.copy(
+                    title = "静置等待存储空闲 · $left 秒",
+                    detail = "当前手机限制读取内核磁盘计数。请保持前台和接线、勿打开相册或文件管理器，倒计时结束后将自动安全弹出。"
+                )
+                emit(ui)
+            }
+            pause(minOf(350L, (end - clock()).coerceAtLeast(1L)))
+        }
+        guard()
+        bridge.bindDisk(node, target)
+        guard()
+        if (!Pairing.unchanged(target, bridge.listing(), local())) {
+            throw LinkError("最终核对时存储卷已变化，未弹出")
+        }
+        log("静置等待复核通过（6 秒），准备安全弹出相机存储")
+    }
+
+    internal suspend fun waitIdle(node: Node, target: Target, watch: Notices) {
         val window = IoWindow()
         val begin = clock()
         val end = begin + IoWindow.LIMIT_MS
         var lastDisplay = -1L
+        var sampledOnce = false
         fun guard() {
             foreground()
             sameMsc(node)
@@ -188,7 +222,16 @@ internal class InstallRun(
         while (clock() < end) {
             currentCoroutineContext().ensureActive()
             guard()
-            val ready = window.observe(bridge.counters(target), clock())
+            val stats = try {
+                bridge.counters(target).also { sampledOnce = true }
+            } catch (e: LinkError) {
+                if (!sampledOnce && e.message == "无法读取整盘读写计数，未请求弹出") {
+                    waitSettleFallback(node, target, ::guard)
+                    return
+                }
+                throw e
+            }
+            val ready = window.observe(stats, clock())
             val left = ((end - clock() + 999) / 1000).coerceAtLeast(0L)
             if (left != lastDisplay) {
                 lastDisplay = left
