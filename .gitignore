@@ -22,3 +22,4 @@ keystore.properties
 *.idsig
 *.zip
 /outputs/
+cf-watcher/wrangler.local.toml
