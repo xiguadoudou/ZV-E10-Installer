@@ -49,6 +49,13 @@ fun CheckScreen(
     onInstall: () -> Unit,
     onInspect: () -> Unit,
     onRollback: () -> Unit,
+    onOpenSdTools: () -> Unit = {},
+    onCloseSdTools: () -> Unit = {},
+    onPickSdRoot: () -> Unit = {},
+    onRefreshSdFlags: () -> Unit = {},
+    onWriteSdOff: () -> Unit = {},
+    onWriteSdUninstall: () -> Unit = {},
+    onDeleteSdFlags: () -> Unit = {},
     onConfirmInstall: () -> Unit,
     onDeclineInstall: () -> Unit,
     onStop: () -> Unit,
@@ -66,9 +73,10 @@ fun CheckScreen(
     }
     BackHandler(enabled = active) { if (!state.committing) onStop() }
     BackHandler(enabled = state.phase.isResult) { onHome() }
+    BackHandler(enabled = state.phase == Phase.IDLE && state.showSdTools) { onCloseSdTools() }
 
     val scroll = rememberScrollState()
-    LaunchedEffect(state.phase) { scroll.scrollTo(0) }
+    LaunchedEffect(state.phase, state.showSdTools) { scroll.scrollTo(0) }
 
     MaterialTheme(colorScheme = palette) {
         Scaffold(
@@ -78,6 +86,8 @@ fun CheckScreen(
                     state = state,
                     onInstall = onInstall,
                     onInspect = onInspect,
+                    onOpenSdTools = onOpenSdTools,
+                    onCloseSdTools = onCloseSdTools,
                     onConfirmInstall = onConfirmInstall,
                     onDeclineInstall = onDeclineInstall,
                     onStop = onStop,
@@ -93,7 +103,17 @@ fun CheckScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Header(state)
-                    if (state.phase == Phase.IDLE) {
+                    if (state.phase == Phase.IDLE && state.showSdTools) {
+                        SdToolsContent(
+                            state = state,
+                            onPickSdRoot = onPickSdRoot,
+                            onRefreshSdFlags = onRefreshSdFlags,
+                            onWriteSdOff = onWriteSdOff,
+                            onWriteSdUninstall = onWriteSdUninstall,
+                            onDeleteSdFlags = onDeleteSdFlags,
+                            onRollback = onRollback
+                        )
+                    } else if (state.phase == Phase.IDLE) {
                         HomeContent(
                             state = state,
                             onSelectMode = onSelectMode,
@@ -166,6 +186,7 @@ private fun Header(state: CheckUi) {
             )
             Text(
                 when {
+                    state.phase == Phase.IDLE && state.showSdTools -> "关闭 / 卸载插件"
                     state.phase == Phase.IDLE -> "插件安装器"
                     state.rollbackOnly -> "恢复原厂引导"
                     state.inspectOnly -> "机内插件检查"
@@ -904,10 +925,168 @@ private fun LiveGuidance(phase: Phase, inspectOnly: Boolean, mode: InstallMode) 
 }
 
 @Composable
+private fun SdToolsContent(
+    state: CheckUi,
+    onPickSdRoot: () -> Unit,
+    onRefreshSdFlags: () -> Unit,
+    onWriteSdOff: () -> Unit,
+    onWriteSdUninstall: () -> Unit,
+    onDeleteSdFlags: () -> Unit,
+    onRollback: () -> Unit
+) {
+    val sd = state.sdFlags
+    val connected = sd.treeUri != null
+
+    Surface(shape = cardShape, color = Color.White) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("第一步 · 选择相机 SD 卡根目录", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "无需 Shizuku 或 Root：相机设为「大容量存储」用 OTG 线连接手机（或将 SD 卡插读卡器连手机），点下方按钮并在系统弹窗中选「使用此文件夹」。",
+                fontSize = 13.sp, lineHeight = 19.sp, color = palette.onSurfaceVariant
+            )
+            if (connected) {
+                Surface(shape = RoundedCornerShape(12.dp), color = palette.background) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("已选目录：${sd.volumeLabel}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                if (sd.hasOff) "ZVP_OFF：已写入" else "ZVP_OFF：未写入",
+                                fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                color = if (sd.hasOff) Color(0xFF613607) else palette.onSurfaceVariant,
+                                modifier = Modifier
+                                    .background(if (sd.hasOff) Color(0xFFFFE8BB) else Color(0xFFE8ECE9), CircleShape)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                            Text(
+                                if (sd.hasUninstall) "ZVP_UNINSTALL：已写入" else "ZVP_UNINSTALL：未写入",
+                                fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                color = if (sd.hasUninstall) Color(0xFF7A271A) else palette.onSurfaceVariant,
+                                modifier = Modifier
+                                    .background(if (sd.hasUninstall) Color(0xFFFFD8D6) else Color(0xFFE8ECE9), CircleShape)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        if (sd.matchedEntries.isNotEmpty()) {
+                            Text(
+                                "当前检测到：${sd.matchedEntries.joinToString("、")}",
+                                fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = palette.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onPickSdRoot) {
+                    Text(if (connected) "重新选择 SD 卡目录" else "选择相机 SD 卡根目录")
+                }
+                if (connected) {
+                    OutlinedButton(onClick = onRefreshSdFlags) {
+                        Text("刷新状态")
+                    }
+                }
+            }
+        }
+    }
+
+    if (sd.statusMessage.isNotBlank()) {
+        AlertCard(
+            bg = if (sd.isError) Color(0xFFFFD8D6) else palette.primaryContainer,
+            fg = if (sd.isError) Color(0xFF6E1111) else palette.onPrimaryContainer,
+            title = if (sd.isError) "操作提示" else "SD 卡操作已完成",
+            body = sd.statusMessage
+        )
+    }
+
+    Surface(shape = cardShape, color = Color.White) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("第二步 · 写入关闭或卸载标记（对齐上游机制）", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "上游插件开机门禁会在 SD 卡根目录检测空标记文件 ZVP_OFF（临时关闭）或 ZVP_UNINSTALL（彻底卸载）。",
+                fontSize = 13.sp, lineHeight = 19.sp, color = palette.onSurfaceVariant
+            )
+
+            Surface(shape = RoundedCornerShape(12.dp), color = palette.background) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("方案 A：临时关闭插件（保留本体与配置）", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "1. 点击下方写入 ZVP_OFF 标记文件。\n2. 在手机安全弹出 SD 卡后拔线，重启相机即恢复 100% 原厂状态。\n3. 以后想重新启用插件，只需回到本页点「删除关闭/卸载标记」。",
+                        fontSize = 13.sp, lineHeight = 19.sp, color = palette.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onWriteSdOff,
+                        enabled = connected,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (sd.hasOff) "已存在 ZVP_OFF（再次核对）" else "写入 ZVP_OFF（临时关闭插件）")
+                    }
+                }
+            }
+
+            Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFFFF4F2)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("方案 B：彻底卸载插件（零电脑，还原原厂）", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF7A271A))
+                    Text(
+                        "1. 点击下方写入 ZVP_UNINSTALL 标记文件。\n2. 在手机安全弹出 SD 卡后拔线，将相机关机并拔电池 5 秒冷启动，再开机一次。\n3. 插件开机时会自动还原原厂 dmode=3、清空 preload、回滚录像/NVRAM 键值并删除插件本体。\n4. 卸载完成后，务必回到本页删除该标记（避免日后重装时又被自动卸载）。",
+                        fontSize = 13.sp, lineHeight = 19.sp, color = palette.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onWriteSdUninstall,
+                        enabled = connected,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8C1D18))
+                    ) {
+                        Text(if (sd.hasUninstall) "已存在 ZVP_UNINSTALL（再次核对）" else "写入 ZVP_UNINSTALL（彻底卸载插件）")
+                    }
+                }
+            }
+        }
+    }
+
+    Surface(shape = cardShape, color = Color.White) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("第三步 · 删除 SD 卡中的关闭 / 卸载标记", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "恢复启用插件、或在彻底卸载完成后准备重新安装前，点下方按钮一键清理 SD 卡根目录里的 ZVP_OFF 与 ZVP_UNINSTALL（兼容同时清理 .TXT 或同名文件夹）。",
+                fontSize = 13.sp, lineHeight = 19.sp, color = palette.onSurfaceVariant
+            )
+            OutlinedButton(
+                onClick = onDeleteSdFlags,
+                enabled = connected,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    if (sd.matchedEntries.isNotEmpty()) "一键删除 ${sd.matchedEntries.joinToString("、")}"
+                    else "清理 SD 卡中的 ZVP_OFF / ZVP_UNINSTALL"
+                )
+            }
+        }
+    }
+
+    Surface(shape = cardShape, color = Color.White) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("其他快速兜底方式", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "• 拔卡即停：直接取出相机 SD 卡再开机，插件会自动休眠，100% 原厂启动。\n• 机内安全复位：按 C1 打开插件菜单 →「系统 → 安全复位」3 秒内连点两次，可一键恢复插件默认参数。\n• USB 直连停用：不方便写卡时，也可直接通过下方按钮连线还原原厂引导（dmode=3）。",
+                fontSize = 13.sp, lineHeight = 19.sp, color = palette.onSurfaceVariant
+            )
+            OutlinedButton(
+                onClick = onRollback,
+                enabled = !(state.mode == InstallMode.ROOT && !state.env.isArm64),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("通过 USB 直连停用插件（恢复 dmode=3）")
+            }
+        }
+    }
+}
+
+@Composable
 private fun ActionBar(
     state: CheckUi,
     onInstall: () -> Unit,
     onInspect: () -> Unit,
+    onOpenSdTools: () -> Unit,
+    onCloseSdTools: () -> Unit,
     onConfirmInstall: () -> Unit,
     onDeclineInstall: () -> Unit,
     onStop: () -> Unit,
@@ -959,6 +1138,9 @@ private fun ActionBar(
                     state.restoreNeeded -> Button(onClick = onRestoreUsb, modifier = btn, shape = shape, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8C1D18))) {
                         Text("核对并恢复手机 USB 设置", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     }
+                    state.phase == Phase.IDLE && state.showSdTools -> Button(onClick = onCloseSdTools, modifier = btn, shape = shape) {
+                        Text("返回首页", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    }
                     else -> {
                         Button(
                             onClick = onInstall,
@@ -967,12 +1149,24 @@ private fun ActionBar(
                         ) {
                             Text("安装 / 升级最新插件", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        OutlinedButton(
-                            onClick = onInspect,
-                            enabled = !(state.mode == InstallMode.ROOT && !state.env.isArm64),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp), shape = shape
-                        ) {
-                            Text("仅检查相机插件状态（只读）", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onInspect,
+                                enabled = !(state.mode == InstallMode.ROOT && !state.env.isArm64),
+                                modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                                shape = shape,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                            ) {
+                                Text("检测相机插件", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenSdTools,
+                                modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                                shape = shape,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                            ) {
+                                Text("关闭 / 卸载插件", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
                         }
                     }
                 }

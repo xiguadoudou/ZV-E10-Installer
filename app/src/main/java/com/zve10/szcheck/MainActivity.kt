@@ -17,6 +17,7 @@ import androidx.core.content.FileProvider
 import java.io.File
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -33,6 +34,19 @@ import rikka.shizuku.Shizuku
 
 class MainActivity : ComponentActivity() {
     private val model: CheckModel by viewModels()
+
+    private val sdTreeLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri = result.data?.data ?: return@registerForActivityResult
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        model.onSdTreeSelected(uri)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,7 +65,17 @@ class MainActivity : ComponentActivity() {
                 onInstallAppUpdate = { path -> installApk(path) },
                 onInstall = { model.start(RunAction.INSTALL) },
                 onInspect = { model.start(RunAction.INSPECT) },
-                onRollback = { model.start(RunAction.DISABLE_PRELOAD) },
+                onRollback = {
+                    model.closeSdTools()
+                    model.start(RunAction.DISABLE_PRELOAD)
+                },
+                onOpenSdTools = model::openSdTools,
+                onCloseSdTools = model::closeSdTools,
+                onPickSdRoot = ::pickSdRoot,
+                onRefreshSdFlags = model::refreshSdFlags,
+                onWriteSdOff = { model.writeSdFlag(SdCardTools.FLAG_OFF) },
+                onWriteSdUninstall = { model.writeSdFlag(SdCardTools.FLAG_UNINSTALL) },
+                onDeleteSdFlags = model::deleteAllSdFlags,
                 onConfirmInstall = model::confirmInstall,
                 onDeclineInstall = model::declineInstall,
                 onStop = model::stop,
@@ -85,6 +109,14 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }.onFailure {
             Toast.makeText(this, "无法打开浏览器，请手动访问 GitHub Releases。", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun pickSdRoot() {
+        runCatching {
+            sdTreeLauncher.launch(SdCardTools.buildOpenSdTreeIntent(this))
+        }.onFailure {
+            Toast.makeText(this, "无法打开系统文件选择器，请确认系统文件管理器未被禁用。", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -217,6 +249,87 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
         updateJob = null
         synchronized(lock) {
             ui.value = ui.value.copy(appUpdateProgress = AppUpdateProgress())
+        }
+    }
+
+    fun openSdTools() {
+        synchronized(lock) {
+            if (ui.value.running) return
+            ui.value = ui.value.copy(showSdTools = true)
+        }
+        refreshSdFlags()
+    }
+
+    fun closeSdTools() {
+        synchronized(lock) {
+            ui.value = ui.value.copy(showSdTools = false)
+        }
+    }
+
+    fun onSdTreeSelected(uri: Uri) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val status = runCatching {
+                SdCardTools.inspectRoot(app, uri, statusMessage = "已连接 SD 卡根目录，请选择下方操作。")
+            }.getOrElse { e ->
+                SdFlagStatus(treeUri = uri, statusMessage = "无法读取所选目录：${e.message ?: "权限失效"}", isError = true)
+            }
+            synchronized(lock) {
+                ui.value = ui.value.copy(sdFlags = status)
+            }
+        }
+    }
+
+    fun refreshSdFlags() {
+        val uri = ui.value.sdFlags.treeUri ?: return
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val status = runCatching {
+                SdCardTools.inspectRoot(app, uri)
+            }.getOrElse {
+                SdFlagStatus(statusMessage = "原 SD 卡目录授权已失效或已拔出，请重新选择相机 SD 卡根目录。", isError = true)
+            }
+            synchronized(lock) {
+                ui.value = ui.value.copy(sdFlags = status)
+            }
+        }
+    }
+
+    fun writeSdFlag(flagBaseName: String) {
+        val uri = ui.value.sdFlags.treeUri ?: return
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val status = runCatching {
+                SdCardTools.writeFlag(app, uri, flagBaseName)
+            }.getOrElse { e ->
+                runCatching {
+                    SdCardTools.inspectRoot(app, uri, statusMessage = e.message ?: "写入失败", isError = true)
+                }.getOrElse {
+                    SdFlagStatus(statusMessage = e.message ?: "写入失败，请重新选择 SD 卡根目录。", isError = true)
+                }
+            }
+            synchronized(lock) {
+                ui.value = ui.value.copy(sdFlags = status)
+            }
+        }
+    }
+
+    fun deleteAllSdFlags() {
+        val uri = ui.value.sdFlags.treeUri ?: return
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val status = runCatching {
+                SdCardTools.deleteAllFlags(app, uri)
+            }.getOrElse { e ->
+                runCatching {
+                    SdCardTools.inspectRoot(app, uri, statusMessage = e.message ?: "删除失败", isError = true)
+                }.getOrElse {
+                    SdFlagStatus(statusMessage = e.message ?: "删除失败，请重新选择 SD 卡根目录。", isError = true)
+                }
+            }
+            synchronized(lock) {
+                ui.value = ui.value.copy(sdFlags = status)
+            }
         }
     }
 

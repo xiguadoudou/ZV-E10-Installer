@@ -59,6 +59,8 @@ data class CheckUi(
     val env: EnvStatus = EnvStatus(),
     val appUpdate: AppUpdateInfo? = null,
     val appUpdateProgress: AppUpdateProgress = AppUpdateProgress(),
+    val showSdTools: Boolean = false,
+    val sdFlags: SdFlagStatus = SdFlagStatus(),
     val camera: CameraInfo? = null,
     val phonePlugin: String? = null,
     val storageLine: String? = null,

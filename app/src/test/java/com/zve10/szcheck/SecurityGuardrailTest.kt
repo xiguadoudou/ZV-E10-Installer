@@ -416,4 +416,24 @@ class SecurityGuardrailTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun sdCardToolsRecognizesExactUpstreamFlagNamesOnly() {
+        assertTrue(SdCardTools.isOffFlagName("ZVP_OFF"))
+        assertTrue(SdCardTools.isOffFlagName("zvp_off.txt"))
+        assertTrue(SdCardTools.isOffFlagName("ZVP_OFF.TXT"))
+        assertFalse(SdCardTools.isOffFlagName("ZVP_OFF.bin"))
+        assertFalse(SdCardTools.isOffFlagName("ZVP_UNINSTALL"))
+
+        assertTrue(SdCardTools.isUninstallFlagName("ZVP_UNINSTALL"))
+        assertTrue(SdCardTools.isUninstallFlagName("zvp_uninstall.txt"))
+        assertTrue(SdCardTools.isUninstallFlagName("ZVP_UNINSTALL.TXT"))
+        assertFalse(SdCardTools.isUninstallFlagName("ZVP_UNINSTALL.bin"))
+
+        assertTrue(SdCardTools.isManagedFlagName("ZVP_OFF"))
+        assertTrue(SdCardTools.isManagedFlagName("ZVP_UNINSTALL.TXT"))
+        assertFalse(SdCardTools.isManagedFlagName("DCIM"))
+        assertFalse(SdCardTools.isManagedFlagName("PRIVATE"))
+        assertFalse(SdCardTools.isManagedFlagName("ZVP_LOOKS"))
+    }
 }
