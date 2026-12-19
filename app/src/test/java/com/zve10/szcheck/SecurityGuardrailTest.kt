@@ -343,4 +343,77 @@ class SecurityGuardrailTest {
         assertTrue(FailureGuide.oemTip("samsung")!!.contains("自动拦截程序"))
         assertTrue(FailureGuide.oemTip("HONOR")!!.contains("仅充电模式"))
     }
+
+    @Test
+    fun appUpdaterParsesReleaseRejectsTamperedMirrorAndVerifiesSha256() {
+        val goodBytes = ByteArray(1024 * 1024 + 64).apply {
+            this[0] = 0x50; this[1] = 0x4b; this[2] = 0x03; this[3] = 0x04 // PK\x03\x04
+            this[100] = 0x42
+        }
+        val tamperedBytes = goodBytes.copyOf().apply { this[100] = 0x99.toByte() }
+        val expectedSha = sha256Hex(goodBytes)
+        val apkUrl = "https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.0.9/ZV-E10-Installer-1.0.9.apk"
+        val releaseJson = """
+            {
+              "tag_name": "v1.0.9",
+              "draft": false,
+              "prerelease": false,
+              "html_url": "https://github.com/xiguadoudou/ZV-E10-Installer/releases/tag/v1.0.9",
+              "assets": [
+                {
+                  "name": "ZV-E10-Installer-1.0.9.apk",
+                  "state": "uploaded",
+                  "size": ${goodBytes.size},
+                  "digest": "sha256:$expectedSha",
+                  "browser_download_url": "$apkUrl"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = PluginCompatibility.parseInstallerRelease(releaseJson, "1.0.8")
+        assertEquals("v1.0.9", parsed?.tag)
+        assertEquals(apkUrl, parsed?.apkUrl)
+        assertEquals(expectedSha, parsed?.apkSha256)
+        assertEquals("v1.0.9", PluginCompatibility.parseAtomLatestTag("<entry><link href=\"https://github.com/xiguadoudou/ZV-E10-Installer/releases/tag/v1.0.9\"/></entry>"))
+        assertEquals(expectedSha, PluginCompatibility.parseSha256File("$expectedSha  ZV-E10-Installer-1.0.9.apk\n"))
+
+        val dir = java.nio.file.Files.createTempDirectory("zvp-app-updater-test").toFile()
+        try {
+            val hits = mutableListOf<String>()
+            fun fakeConn(u: java.net.URL, code: Int, body: ByteArray): javax.net.ssl.HttpsURLConnection =
+                object : javax.net.ssl.HttpsURLConnection(u) {
+                    override fun connect() {}
+                    override fun disconnect() {}
+                    override fun usingProxy() = false
+                    override fun getCipherSuite() = "TLS_AES_128_GCM_SHA256"
+                    override fun getLocalCertificates() = null
+                    override fun getServerCertificates() = null
+                    override fun getResponseCode() = code
+                    override fun getContentLengthLong() = body.size.toLong()
+                    override fun getInputStream() = java.io.ByteArrayInputStream(body)
+                }
+
+            val updater = AppUpdater(dir) { u ->
+                val s = u.toString()
+                hits.add(s)
+                when {
+                    s.startsWith("https://bad-mirror.example/") -> fakeConn(u, 200, tamperedBytes)
+                    s.startsWith("https://ghfast.top/") -> fakeConn(u, 200, goodBytes)
+                    else -> fakeConn(u, 502, ByteArray(0))
+                }
+            }
+            val file = updater.downloadAndVerify(
+                info = parsed!!,
+                mode = DownloadMode.MIRROR_FIRST,
+                customMirror = "https://bad-mirror.example/",
+                onProgress = {}
+            )
+            assertTrue(file.isFile)
+            assertEquals(goodBytes.size.toLong(), file.length())
+            assertTrue(hits.first().startsWith("https://bad-mirror.example/"))
+            assertTrue(hits.any { it.startsWith("https://ghfast.top/") })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

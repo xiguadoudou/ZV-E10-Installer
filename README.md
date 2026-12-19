@@ -8,12 +8,12 @@
 手机 OTG 直连安装、更新与管理 **Sony ZV-E10（第一代，固件 2.02 / 2.03）** 的 [ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) 插件，**无需电脑**，支持 **Shizuku 免 Root** 与 **Root** 双模式。
 
 > [!TIP]
-> ### 立即下载（当前最新版：v1.0.7 · 主流机型兼容增强版）
+> ### 立即下载（当前最新版：v1.0.8 · 支持应用内镜像自更新）
 > | 下载方式 | 链接 | 说明 |
 > | :--- | :--- | :--- |
 > | **GitHub Releases（推荐）** | [前往下载最新版 APK](https://github.com/xiguadoudou/ZV-E10-Installer/releases/latest) | 始终指向最新正式版与更新日志 |
-> | **v1.0.7 APK 官方直链** | [ZV-E10-Installer-1.0.7.apk](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.0.7/ZV-E10-Installer-1.0.7.apk) | 约 22.2 MB · [SHA-256 校验文件](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.0.7/ZV-E10-Installer-1.0.7-SHA256.txt) |
-> | **国内加速镜像直链** | [通过 ghfast.top 下载 v1.0.7](https://ghfast.top/https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.0.7/ZV-E10-Installer-1.0.7.apk) | GitHub 访问较慢时使用 |
+> | **v1.0.8 APK 官方直链** | [ZV-E10-Installer-1.0.8.apk](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.0.8/ZV-E10-Installer-1.0.8.apk) | 约 22.2 MB · [SHA-256 校验文件](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.0.8/ZV-E10-Installer-1.0.8-SHA256.txt) |
+> | **国内加速镜像直链** | [通过 ghfast.top 下载 v1.0.8](https://ghfast.top/https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.0.8/ZV-E10-Installer-1.0.8.apk) | GitHub 访问较慢时使用（装完后支持在 App 内直接镜像更新） |
 
 ---
 

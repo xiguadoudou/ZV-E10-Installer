@@ -58,6 +58,7 @@ data class CheckUi(
     val customMirror: String = "",
     val env: EnvStatus = EnvStatus(),
     val appUpdate: AppUpdateInfo? = null,
+    val appUpdateProgress: AppUpdateProgress = AppUpdateProgress(),
     val camera: CameraInfo? = null,
     val phonePlugin: String? = null,
     val storageLine: String? = null,

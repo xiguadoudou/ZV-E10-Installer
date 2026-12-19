@@ -43,6 +43,9 @@ fun CheckScreen(
     onRefreshEnv: () -> Unit,
     onOpenShizuku: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    onDownloadAppUpdate: () -> Unit = {},
+    onCancelAppUpdate: () -> Unit = {},
+    onInstallAppUpdate: (String) -> Unit = {},
     onInstall: () -> Unit,
     onInspect: () -> Unit,
     onRollback: () -> Unit,
@@ -99,6 +102,9 @@ fun CheckScreen(
                             onRefreshEnv = onRefreshEnv,
                             onOpenShizuku = onOpenShizuku,
                             onOpenUrl = onOpenUrl,
+                            onDownloadAppUpdate = onDownloadAppUpdate,
+                            onCancelAppUpdate = onCancelAppUpdate,
+                            onInstallAppUpdate = onInstallAppUpdate,
                             onRestoreUsb = onRestoreUsb,
                             onClearPending = onClearPending,
                             onRollback = onRollback
@@ -107,7 +113,14 @@ fun CheckScreen(
                         SessionContent(
                             state = state,
                             onOpenShizuku = onOpenShizuku,
-                            onOpenReleases = { onOpenUrl(state.appUpdate?.url ?: PluginCompatibility.RELEASES_PAGE) },
+                            onOpenReleases = {
+                                if (state.appUpdate != null) {
+                                    onHome()
+                                    onDownloadAppUpdate()
+                                } else {
+                                    onOpenUrl(PluginCompatibility.RELEASES_PAGE)
+                                }
+                            },
                             onSwitchModeAndHome = { m ->
                                 onSelectMode(m)
                                 onHome()
@@ -177,19 +190,69 @@ private fun HomeContent(
     onRefreshEnv: () -> Unit,
     onOpenShizuku: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    onDownloadAppUpdate: () -> Unit,
+    onCancelAppUpdate: () -> Unit,
+    onInstallAppUpdate: (String) -> Unit,
     onRestoreUsb: () -> Unit,
     onClearPending: () -> Unit,
     onRollback: () -> Unit
 ) {
     val env = state.env
     state.appUpdate?.let { upd ->
+        val prog = state.appUpdateProgress
+        val bodyText = when (prog.stage) {
+            UpdateStage.IDLE -> "支持通过当前镜像源直接在应用内下载、校验 SHA-256 并升级安装。"
+            UpdateStage.DOWNLOADING -> prog.message.ifBlank { "正在下载新版安装包…" }
+            UpdateStage.READY -> prog.message.ifBlank { "已下载并校验通过，点击下方立即安装。" }
+            UpdateStage.FAILED -> prog.message.ifBlank { "下载失败，可切换镜像重试或用浏览器打开。" }
+        }
         AlertCard(
             bg = palette.primaryContainer, fg = palette.onPrimaryContainer,
             title = "发现新版安装器 ${upd.tag}（当前 v${BuildConfig.VERSION_NAME}）",
-            body = "建议先更新安装器，以确保与上游新版插件路径和写入流程同步。"
+            body = bodyText
         ) {
-            Button(onClick = { onOpenUrl(upd.url) }) {
-                Text("前往 GitHub 下载新版")
+            if (prog.stage == UpdateStage.DOWNLOADING) {
+                if (prog.percent in 0..100) {
+                    LinearProgressIndicator(
+                        progress = { prog.percent / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (prog.stage) {
+                    UpdateStage.IDLE -> {
+                        Button(onClick = onDownloadAppUpdate) {
+                            Text("应用内更新")
+                        }
+                        OutlinedButton(onClick = { onOpenUrl(upd.url) }) {
+                            Text("浏览器打开")
+                        }
+                    }
+                    UpdateStage.DOWNLOADING -> {
+                        OutlinedButton(onClick = onCancelAppUpdate) {
+                            Text("取消下载")
+                        }
+                    }
+                    UpdateStage.READY -> {
+                        Button(onClick = { prog.apkPath?.let(onInstallAppUpdate) ?: onDownloadAppUpdate() }) {
+                            Text("立即安装")
+                        }
+                        OutlinedButton(onClick = { onOpenUrl(upd.url) }) {
+                            Text("浏览器打开")
+                        }
+                    }
+                    UpdateStage.FAILED -> {
+                        Button(onClick = onDownloadAppUpdate) {
+                            Text("重试下载")
+                        }
+                        OutlinedButton(onClick = { onOpenUrl(upd.url) }) {
+                            Text("浏览器打开")
+                        }
+                    }
+                }
             }
         }
     }

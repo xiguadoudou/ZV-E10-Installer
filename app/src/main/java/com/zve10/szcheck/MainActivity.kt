@@ -11,7 +11,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.widget.Toast
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -43,6 +46,9 @@ class MainActivity : ComponentActivity() {
                 onRefreshEnv = model::refreshEnv,
                 onOpenShizuku = ::openShizuku,
                 onOpenUrl = ::openUrl,
+                onDownloadAppUpdate = { model.startAppUpdate { path -> runOnUiThread { installApk(path) } } },
+                onCancelAppUpdate = model::cancelAppUpdate,
+                onInstallAppUpdate = { path -> installApk(path) },
                 onInstall = { model.start(RunAction.INSTALL) },
                 onInspect = { model.start(RunAction.INSPECT) },
                 onRollback = { model.start(RunAction.DISABLE_PRELOAD) },
@@ -82,6 +88,33 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun installApk(apkPath: String) {
+        val file = File(apkPath)
+        if (!file.isFile) {
+            Toast.makeText(this, "安装包缓存不存在，请重新下载。", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(this, "请开启「允许来自此来源的应用」，开启后返回点击「立即安装」", Toast.LENGTH_LONG).show()
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                )
+            }
+            return
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        }.onFailure {
+            Toast.makeText(this, "无法拉起系统安装器，请点「浏览器打开」手动安装。", Toast.LENGTH_LONG).show()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         model.visibility(true)
@@ -112,6 +145,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
     private var generation = 0
     private var job: Job? = null
     private var resultJob: Job? = null
+    private var updateJob: Job? = null
     private var activeShizuku: InstallRun? = null
     private var activeRoot: RootRun? = null
     private var observer = ResultObserver()
@@ -126,13 +160,63 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
     private fun checkAppUpdateOnce() {
         if (updateChecked) return
         updateChecked = true
+        val mode = ui.value.downloadMode
+        val custom = ui.value.customMirror
         viewModelScope.launch(Dispatchers.IO) {
-            val found = PluginCompatibility.checkInstallerUpdate()
+            val found = PluginCompatibility.checkInstallerUpdate(
+                currentVersion = BuildConfig.VERSION_NAME,
+                mode = mode,
+                customMirror = custom
+            )
             if (found != null) {
                 synchronized(lock) {
                     ui.value = ui.value.copy(appUpdate = found)
                 }
             }
+        }
+    }
+
+    fun startAppUpdate(onReady: (String) -> Unit) {
+        val info = ui.value.appUpdate ?: return
+        if (updateJob?.isActive == true) return
+        val app = getApplication<Application>()
+        val mode = ui.value.downloadMode
+        val custom = ui.value.customMirror
+        val updater = AppUpdater(File(app.cacheDir, "updates"))
+        updateJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val apkFile = updater.downloadAndVerify(
+                    info = info,
+                    mode = mode,
+                    customMirror = custom,
+                    cancelled = { !isActive },
+                    onProgress = { prog ->
+                        synchronized(lock) {
+                            ui.value = ui.value.copy(appUpdateProgress = prog)
+                        }
+                    }
+                )
+                onReady(apkFile.absolutePath)
+            } catch (e: Exception) {
+                if (isActive) {
+                    synchronized(lock) {
+                        ui.value = ui.value.copy(
+                            appUpdateProgress = AppUpdateProgress(
+                                stage = UpdateStage.FAILED,
+                                message = e.message ?: "下载失败"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelAppUpdate() {
+        updateJob?.cancel()
+        updateJob = null
+        synchronized(lock) {
+            ui.value = ui.value.copy(appUpdateProgress = AppUpdateProgress())
         }
     }
 
