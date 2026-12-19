@@ -1,8 +1,8 @@
 name: Sync Upstream ZVE10-Plugin
 
 on:
-  schedule:
-    - cron: "0 */6 * * *"
+  repository_dispatch:
+    types: [upstream-release]
   workflow_dispatch:
 
 permissions:

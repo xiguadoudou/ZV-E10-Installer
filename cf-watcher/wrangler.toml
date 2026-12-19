@@ -1,0 +1,11 @@
+name = "zve10-upstream-watcher"
+main = "worker.js"
+compatibility_date = "2025-12-01"
+
+[triggers]
+crons = ["*/10 * * * *"]
+
+# 部署前如需启用 KV 去重（防止上游发 v2.0 或需要 PR 审阅时重复唤醒），取消下面两行注释并填入实际 namespace id：
+# [[kv_namespaces]]
+# binding = "STATE_KV"
+# id = "<YOUR_KV_NAMESPACE_ID>"
