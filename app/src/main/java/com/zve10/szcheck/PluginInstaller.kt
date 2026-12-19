@@ -58,8 +58,8 @@ internal object PluginInstaller {
     )
 
     private fun runtimeDiagLines(tok: String): List<String> = listOf(
-        "v=\$(cat /proc/ssboot/state 2>/dev/null) || v=UNKNOWN; echo $tok/ssboot=\"\$v\"",
-        "v=\$(grep -o 'warm[.]mode=[^ ]*' /proc/cmdline 2>/dev/null | head -n1) || v=UNKNOWN; echo $tok/cmdline_warm=\"\$v\""
+        "v=UNKNOWN; if [ -r /proc/ssboot/state ]; then read -r v < /proc/ssboot/state 2>/dev/null || v=UNKNOWN; fi; echo $tok/ssboot=\"\$v\"",
+        "v=UNKNOWN; if [ -r /proc/cmdline ]; then read -r c < /proc/cmdline 2>/dev/null; for w in \$c; do case \"\$w\" in warm.mode=*) v=\"\$w\"; break;; esac; done; fi; echo $tok/cmdline_warm=\"\$v\""
     )
 
     internal fun parseAnchorBytes(raw: ByteArray): Pair<Boolean, String> {
@@ -143,7 +143,10 @@ internal object PluginInstaller {
         val prefix = "$tok/"
         for (line in out.lineSequence()) {
             if (line.isBlank()) continue
-            if (!line.startsWith(prefix)) throw LinkError("${label}返回了无法核对的额外内容")
+            if (!line.startsWith(prefix)) {
+                val sample = line.trim().take(80)
+                throw LinkError("${label}返回了无法核对的额外内容", "异常输出：$sample")
+            }
             val rest = line.substring(prefix.length)
             val eq = rest.indexOf('=')
             if (eq < 0) throw LinkError("${label}返回了重复或异常字段")
