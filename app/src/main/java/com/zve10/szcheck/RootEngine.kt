@@ -23,7 +23,12 @@ import kotlin.concurrent.thread
  * Keeps `1.3.3` safety guarantees intact while emitting unified [CheckUi] updates.
  */
 internal data class ShellResult(val exitCode: Int, val output: String)
-internal data class RootRuntimeInfo(val home: String, val digest: String, val pluginFile: File? = null)
+internal data class RootRuntimeInfo(
+    val home: String,
+    val digest: String,
+    val pluginFile: File? = null,
+    val manifestFile: File? = null
+)
 
 internal object RootShell {
     private val lock = Mutex()
@@ -117,11 +122,19 @@ internal class RootRuntimeManager(private val context: Context) {
             require(!file.absolutePath.contains("'") && runtime.digest.matches(Regex("[a-f0-9]{64}")))
             "ZVP_EXPECTED_SHA256='${runtime.digest}' ZVP_PLUGIN_FILE='${file.absolutePath}' "
         }
-        return "umask 077; cd '$dir/ZVE10-Plugin' && exec /system/bin/env ${env(dir)} $input" +
+        val manifestEnv = runtime.manifestFile?.let { mf ->
+            require(mf.parentFile == context.cacheDir && !mf.absolutePath.contains("'"))
+            "ZVP_MANIFEST_FILE='${mf.absolutePath}' "
+        }.orEmpty()
+        return "umask 077; cd '$dir/ZVE10-Plugin' && exec /system/bin/env ${env(dir)} $manifestEnv$input" +
             "'$dir/runtime/usr/bin/python' '$dir/scripts/session.py' $args"
     }
 
-    suspend fun prepare(download: PluginDownload?, log: (String) -> Unit): RootRuntimeInfo = withContext(Dispatchers.IO) {
+    suspend fun prepare(
+        download: PluginDownload?,
+        log: (String) -> Unit,
+        manifest: InstallManifest? = null
+    ): RootRuntimeInfo = withContext(Dispatchers.IO) {
         if ("arm64-v8a" !in Build.SUPPORTED_ABIS) {
             throw LinkError("此 Root 模式需要 arm64-v8a 手机", "请改用 Shizuku 免 Root 模式。")
         }
@@ -190,14 +203,18 @@ internal class RootRuntimeManager(private val context: Context) {
                 throw LinkError("手机端 USB 工具初始化失败 (${r.exitCode})", r.output.takeLast(430))
             }
             log("Root 工具核对通过 · Camtool 4497c1f")
-            if (download == null) return@withContext RootRuntimeInfo(home, "")
+            val mf = manifest?.rawJson?.takeIf { it.isNotBlank() }?.let { raw ->
+                File.createTempFile("zvp-mf-", ".json", context.cacheDir).also { it.writeText(raw, Charsets.UTF_8) }
+            }
+            if (download == null) return@withContext RootRuntimeInfo(home, "", null, mf)
             ReleasePolicy.verify(download.release, download.bytes)
             val file = File.createTempFile("zvp-", ".part", context.cacheDir)
             try {
                 file.writeBytes(download.bytes)
-                RootRuntimeInfo(home, download.release.sha256, file)
+                RootRuntimeInfo(home, download.release.sha256, file, mf)
             } catch (e: Exception) {
                 file.delete()
+                mf?.delete()
                 throw e
             }
         } finally {
@@ -308,6 +325,7 @@ internal class RootRun(
     private val runtime: RootRuntimeManager,
     private val loadPlugin: suspend ((String) -> Unit) -> PluginDownload,
     private val catalog: VersionCatalog,
+    private val manifest: InstallManifest = InstallManifest.DEFAULT,
     private val clock: () -> Long,
     private val onSessionStart: () -> Unit,
     private val onSessionEnd: (uncertain: Boolean, restoreNeeded: Boolean, installed: PluginRelease?) -> Unit,
@@ -461,7 +479,8 @@ internal class RootRun(
             }
 
             show(Phase.ROOT_PREPARE, "正在准备 Root USB 工具", "核对内置 Python/libusb 与校验脚本，暂时不要插线。")
-            runtimeInfo = runtime.prepare(download, ::log)
+            log("安装清单 · v${manifest.manifestVersion}（${manifest.sourceLabel}）· 目标 ${manifest.targetPath}")
+            runtimeInfo = runtime.prepare(download, ::log, manifest)
 
             started = true
             onSessionStart()
@@ -549,6 +568,7 @@ internal class RootRun(
             if (started) onSessionEnd(isUncertain, restoreFailed, null)
         } finally {
             runtimeInfo?.pluginFile?.delete()
+            runtimeInfo?.manifestFile?.delete()
         }
     }
 }

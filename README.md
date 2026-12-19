@@ -1,4 +1,4 @@
-# ZV-E10 插件安装器（Android · v1.0.4）
+# ZV-E10 插件安装器（Android · v1.0.5）
 
 为第一代 **Sony ZV-E10（固件 2.02 / 2.03）** 打造的 Android 端 [ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) 安装与状态检查工具。
 

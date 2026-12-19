@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "manifest_version": "2026.12.19.2",
+  "upstream_repo": "nolan2628/ZVE10-Plugin",
+  "latest_observed_plugin": "v1.0.10",
+  "supported_plugin_major": 1,
+  "supported_plugin_range": "v1.x",
+  "asset_name": "libzve10plugin-full-zh.so",
+  "firmwares": {
+    "30110_05.2025031501": "2.02",
+    "30110_06.2026060501": "2.03"
+  },
+  "anchors": [
+    {
+      "path": "/usr/lib/libNetService.so",
+      "offset": 416440,
+      "hex": "90b595b0"
+    },
+    {
+      "path": "/usr/lib/CautionConfig.so",
+      "offset": 14121188,
+      "hex": "20"
+    }
+  ],
+  "install": {
+    "remote_tmp_path": "/tmp/jiritsu/libzve10plugin.so",
+    "staged_path": "/log/.zvp_tmp",
+    "target_path": "/log/libzve10plugin.so",
+    "preload_value": "/usr/tool/libmcheckb.so:/log/libzve10plugin.so",
+    "boot_guard_path": "/tmp/zvp_boot_guard",
+    "extra_steps": [
+      {
+        "op": "rm_safe",
+        "path": "/tmp/zvp_boot_guard"
+      }
+    ]
+  },
+  "upstream_probe_hashes": {
+    "cmd_check": "4c38af426db78c07",
+    "cmd_stage_tmp": "2779f7a37261df75",
+    "cmd_enable_preload": "8b13e7aec78ab8a3",
+    "cmd_disable_preload": "5810096676140518"
+  }
+}

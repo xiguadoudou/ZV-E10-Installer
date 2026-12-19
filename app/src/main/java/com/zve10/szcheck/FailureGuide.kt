@@ -100,11 +100,11 @@ internal object FailureGuide {
                 showSwitchToShizuku = true
             )
 
-            // Plugin version compatibility guardrail (must come before generic INST_PLUGIN error)
-            "兼容范围" in text -> FailureAdvice(
-                headline = "插件版本超出当前安装器支持范围",
+            // Plugin version / manifest schema compatibility guardrail (must come before generic INST_PLUGIN error)
+            "兼容范围" in text || "schema v" in text -> FailureAdvice(
+                headline = "插件或云端清单超出当前安装器支持范围",
                 steps = listOf(
-                    "上游新版插件可能修改了安装路径或写入步骤，为防误刷已自动拦截。",
+                    "上游新版可能修改了安装路径或新增写操作，为防误刷已自动拦截。",
                     "请点下方按钮前往 GitHub 下载最新版安装器后再试。"
                 ),
                 showOpenReleases = true

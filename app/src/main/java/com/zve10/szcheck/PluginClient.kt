@@ -81,10 +81,10 @@ object ReleasePolicy {
         "objects.githubusercontent.com", "github-releases.githubusercontent.com")
     private val validTag = Regex("[vV]?[0-9]+(?:[.][0-9]+){1,3}(?:[-+][A-Za-z0-9._-]+)?")
     private val validHash = Regex("sha256:[0-9a-f]{64}")
-    fun url(tag: String) = "$PROJECT/releases/download/$tag/$FILE"
+    fun url(tag: String, file: String = FILE) = "$PROJECT/releases/download/$tag/$file"
     fun assetApi(id: Long) = "$RELEASES/assets/$id"
 
-    fun metadata(body: String): PluginRelease {
+    fun metadata(body: String, file: String = FILE): PluginRelease {
         val json = JSONObject(body)
         val tag = json.getString("tag_name")
         if (tag.length > 60 || !validTag.matches(tag) || json.getBoolean("draft") ||
@@ -92,11 +92,11 @@ object ReleasePolicy {
             throw ReleaseProblem("GitHub 返回的插件版本或发布地址不符合要求")
         val list = json.getJSONArray("assets")
         val matches = (0 until list.length()).map { list.getJSONObject(it) }
-            .filter { it.getString("name") == FILE }
+            .filter { it.getString("name") == file }
         val asset = matches.singleOrNull()
-            ?: throw ReleaseProblem("插件 $tag 的中文完整版缺失或重复，请稍后重试")
-        if (asset.optString("state") != "uploaded" || asset.optString("browser_download_url") != url(tag))
-            throw ReleaseProblem("中文完整版的下载地址或发布状态异常")
+            ?: throw ReleaseProblem("插件 $tag 的目标文件（$file）缺失或重复，请稍后重试")
+        if (asset.optString("state") != "uploaded" || asset.optString("browser_download_url") != url(tag, file))
+            throw ReleaseProblem("插件下载地址或发布状态异常")
         val size = asset.getLong("size")
         if (size !in 52L..MAX_ASSET.toLong()) throw ReleaseProblem("插件大小超出当前版本支持范围")
         val digest = asset.optString("digest")
@@ -155,7 +155,8 @@ class PluginClient(
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val mirrors: List<String> = emptyList(),
     private val mirrorFirst: Boolean = false,
-    private val enforceCompatibility: Boolean = false
+    private val enforceCompatibility: Boolean = false,
+    private val manifest: InstallManifest = InstallManifest.DEFAULT
 ) {
     @Volatile private var cancelled = false
     @Volatile private var current: HttpsURLConnection? = null
@@ -265,14 +266,16 @@ class PluginClient(
         report(Transfer("正在检查 GitHub 最新正式版", step = PluginStep.VERSION, announce = true))
         val bytes = get(ReleasePolicy.API, ReleasePolicy.MAX_METADATA, PluginStep.VERSION, report)
         val release = try {
-            ReleasePolicy.metadata(bytes.toString(Charsets.UTF_8))
+            ReleasePolicy.metadata(bytes.toString(Charsets.UTF_8), manifest.assetName)
         } catch (problem: ReleaseProblem) {
             throw problem
         } catch (_: Exception) {
             throw ReleaseProblem("GitHub 版本信息不完整，请检查网络或稍后重试")
         }
-        if (enforceCompatibility) {
-            PluginCompatibility.requireSupportedPlugin(release.tag)
+        if (enforceCompatibility && !manifest.isPluginTagSupported(release.tag)) {
+            throw ReleaseProblem(
+                "插件 ${release.tag} 超出当前安装清单兼容范围（${manifest.supportedPluginRange}），可能存在路径或写操作变更，请先更新安装器"
+            )
         }
         checkActive()
         report(Transfer("正在核对本地插件与 ${release.tag} 的 SHA-256", step = PluginStep.LOCAL))
@@ -305,7 +308,7 @@ class PluginClient(
 
     private fun tryMirror(prefix: String, release: PluginRelease, reason: String, report: (Transfer) -> Unit): ByteArray {
         val host = MirrorPolicy.hostOf(prefix)
-        val url = prefix + ReleasePolicy.url(release.tag)
+        val url = prefix + ReleasePolicy.url(release.tag, manifest.assetName)
         report(Transfer("$reason ${release.label}（镜像 $host）", 0, PluginStep.DOWNLOAD, true))
         val deadline = nowMs() + 35_000L
         val bytes = try {
@@ -330,7 +333,7 @@ class PluginClient(
     }
 
     private fun downloadAsset(release: PluginRelease, reason: String, report: (Transfer) -> Unit): Pair<ByteArray, String?> {
-        val directUrl = ReleasePolicy.url(release.tag)
+        val directUrl = ReleasePolicy.url(release.tag, manifest.assetName)
         val directAlt = release.assetId?.let(ReleasePolicy::assetApi)
 
         fun runDirect(verifyHere: Boolean): ByteArray {

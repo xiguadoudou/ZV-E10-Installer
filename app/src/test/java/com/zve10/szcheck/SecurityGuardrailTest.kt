@@ -168,4 +168,39 @@ class SecurityGuardrailTest {
         val evil = """{"tag_name":"v9.9.9","draft":false,"prerelease":false,"html_url":"https://evil.example/tag/v9.9.9"}"""
         assertEquals(null, PluginCompatibility.parseInstallerRelease(evil, "1.0.4"))
     }
+
+    @Test
+    fun installManifestParsesDefaultAndEnforcesRedlines() {
+        val raw = java.io.File("src/main/assets/default_manifest.json").readText(Charsets.UTF_8)
+        val parsed = InstallManifest.parse(raw)
+        assertEquals(1, parsed.schemaVersion)
+        assertEquals(1, parsed.supportedPluginMajor)
+        assertEquals("/log/libzve10plugin.so", parsed.targetPath)
+        assertEquals(2, parsed.anchors.size)
+
+        // Reject schema_version > 1
+        val futureSchema = raw.replace("\"schema_version\": 1", "\"schema_version\": 2")
+        val err1 = org.junit.Assert.assertThrows(ReleaseProblem::class.java) { InstallManifest.parse(futureSchema) }
+        assertTrue(err1.message!!.contains("schema v2"))
+
+        // Reject forbidden write to /etc/ld.so.preload
+        val etcWrite = raw.replace("/log/libzve10plugin.so", "/etc/ld.so.preload")
+        org.junit.Assert.assertThrows(ReleaseProblem::class.java) { InstallManifest.parse(etcWrite) }
+
+        // Reject forbidden extra step on /setting/kemco.txt
+        val kemcoRm = raw.replace("/tmp/zvp_boot_guard\"", "/setting/kemco.txt\"")
+        org.junit.Assert.assertThrows(ReleaseProblem::class.java) { InstallManifest.parse(kemcoRm) }
+
+        // Reject unknown op (e.g. arbitrary shell command!)
+        val shellOp = raw.replace("\"rm_safe\"", "\"shell\"")
+        org.junit.Assert.assertThrows(ReleaseProblem::class.java) { InstallManifest.parse(shellOp) }
+
+        // Allow safe path migration inside /setting/zvp/
+        val migrated = raw
+            .replace("\"/log/.zvp_tmp\"", "\"/setting/zvp/.zvp_tmp\"")
+            .replace("/log/libzve10plugin.so", "/setting/zvp/libzve10plugin.so")
+        val m2 = InstallManifest.parse(migrated)
+        assertEquals("/setting/zvp/libzve10plugin.so", m2.targetPath)
+        assertEquals("/setting/zvp", m2.targetDir)
+    }
 }

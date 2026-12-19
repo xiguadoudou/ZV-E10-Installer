@@ -20,6 +20,7 @@ internal suspend fun downloadPhonePlugin(
     app: Context,
     mode: DownloadMode = DownloadMode.AUTO,
     customMirror: String = "",
+    manifest: InstallManifest = InstallManifest.DEFAULT,
     report: (String) -> Unit
 ): PluginDownload =
     withContext(Dispatchers.IO) {
@@ -31,7 +32,8 @@ internal suspend fun downloadPhonePlugin(
                 cache = PluginCache(File(directory, "plugins")),
                 mirrors = mirrors,
                 mirrorFirst = mode == DownloadMode.MIRROR_FIRST,
-                enforceCompatibility = true
+                enforceCompatibility = true,
+                manifest = manifest
             )
             suspendCancellableCoroutine { pending ->
                 pending.invokeOnCancellation { client.cancel() }

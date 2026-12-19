@@ -385,6 +385,23 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
 
             job = viewModelScope.launch(Dispatchers.IO) {
                 val catalog = VersionCatalog.load(app)
+                val manifest = try {
+                    InstallManifest.loadLatest(app, dlMode, customMirror)
+                } catch (e: ReleaseProblem) {
+                    val adv = FailureGuide.build(mode, Phase.INST_PLUGIN, "安装清单版本不兼容", e.message.orEmpty(), false, false, env.suFound)
+                    synchronized(lock) {
+                        if (id == generation) {
+                            ui.value = ui.value.copy(
+                                phase = Phase.STOPPED,
+                                title = "需要更新安装器",
+                                detail = e.message.orEmpty(),
+                                advice = adv,
+                                logs = ui.value.logs + (e.message ?: "安装清单不兼容")
+                            )
+                        }
+                    }
+                    return@launch
+                }
                 if (mode == InstallMode.SHIZUKU) {
                     val keys = SenserKeys.load(app)
                     val payload = CamSession.loadPayload(app)
@@ -395,10 +412,11 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                         senserPort = AndroidSenserPort(app, foreground = front),
                         local = { volumes(app) },
                         listen = { DriveWatch.start(app, it) },
-                        loadPlugin = { report -> downloadPhonePlugin(app, dlMode, customMirror, report) },
+                        loadPlugin = { report -> downloadPhonePlugin(app, dlMode, customMirror, manifest, report) },
                         keys = keys,
                         payload = payload,
                         catalog = catalog,
+                        manifest = manifest,
                         suFound = env.suFound,
                         front = front,
                         clock = SystemClock::elapsedRealtime,
@@ -414,6 +432,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                                         downloadMode = ui.value.downloadMode,
                                         customMirror = ui.value.customMirror,
                                         env = ui.value.env,
+                                        appUpdate = ui.value.appUpdate,
                                         pendingReview = if (inspectOnly) ui.value.pendingReview else next.uncertain,
                                         logs = listOf(prefix) + next.logs,
                                         storageLine = advice
@@ -436,8 +455,9 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                     val runner = RootRun(
                         inspectOnly = inspectOnly,
                         runtime = RootRuntimeManager(app),
-                        loadPlugin = { report -> downloadPhonePlugin(app, dlMode, customMirror, report) },
+                        loadPlugin = { report -> downloadPhonePlugin(app, dlMode, customMirror, manifest, report) },
                         catalog = catalog,
+                        manifest = manifest,
                         clock = SystemClock::elapsedRealtime,
                         onSessionStart = {
                             prefs.edit().putBoolean("restore_needed", true).apply()
@@ -453,6 +473,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                                         downloadMode = ui.value.downloadMode,
                                         customMirror = ui.value.customMirror,
                                         env = ui.value.env,
+                                        appUpdate = ui.value.appUpdate,
                                         pendingReview = if (inspectOnly) ui.value.pendingReview else next.uncertain,
                                         logs = listOf(prefix) + next.logs,
                                         storageLine = advice

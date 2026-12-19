@@ -1,0 +1,68 @@
+name: Sync Upstream ZVE10-Plugin
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run upstream comparison
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/sync_upstream.py \
+            --github-output "$GITHUB_OUTPUT" \
+            --report-file sync_report.md
+
+      - name: Auto-commit safe plugin catalog update
+        if: steps.check.outputs.action == 'safe_auto'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json app/src/main/assets/default_manifest.json app/src/main/res/raw/plugin_releases.csv
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(sync): auto-sync upstream plugin catalog (${{ steps.check.outputs.tag }})"
+            git push origin HEAD:main
+          fi
+
+      - name: Open Pull Request for manifest data changes
+        if: steps.check.outputs.action == 'pr_review'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="sync/upstream-${{ steps.check.outputs.tag }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add manifest.json app/src/main/assets/default_manifest.json app/src/main/res/raw/plugin_releases.csv
+          git commit -m "chore(manifest): review upstream rule changes (${{ steps.check.outputs.tag }})"
+          git push -f origin "$BRANCH"
+          gh pr create \
+            --title "上游同步审阅：manifest.json 规则变更（${{ steps.check.outputs.tag }}）" \
+            --body-file sync_report.md \
+            --base main --head "$BRANCH" || true
+
+      - name: Open Issue alert for structural or v2.0+ upstream changes
+        if: steps.check.outputs.action == 'issue_alert'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TITLE="⚠️ 上游 ZVE10-Plugin 检测到结构变更或大版本更新（${{ steps.check.outputs.tag }}）"
+          EXISTING=$(gh issue list --state open --search "$TITLE in:title" --json number -q '.[0].number')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body-file sync_report.md
+          else
+            gh issue create --title "$TITLE" --body-file sync_report.md
+          fi

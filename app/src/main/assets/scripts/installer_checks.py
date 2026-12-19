@@ -1,11 +1,42 @@
 """Fixed operations from the installer. No commands are accepted from the UI."""
 import hashlib
+import json
+import os
 import re
 import secrets
 
 SUPPORTED = {"30110_05.2025031501": "2.02", "30110_06.2026060501": "2.03"}
 REMOTE_PLUGIN_TMP = "/tmp/jiritsu/libzve10plugin.so"
 PRELOAD_VALUE = "/usr/tool/libmcheckb.so:/log/libzve10plugin.so"
+TARGET = "/log/libzve10plugin.so"
+STAGED = "/log/.zvp_tmp"
+ANCHORS = [
+    {"path": "/usr/lib/libNetService.so", "offset": 416440, "hex": "90b595b0"},
+    {"path": "/usr/lib/CautionConfig.so", "offset": 14121188, "hex": "20"},
+]
+EXTRA_STEPS = [{"op": "rm_safe", "path": "/tmp/zvp_boot_guard"}]
+
+
+def _load_manifest_override():
+    global SUPPORTED, REMOTE_PLUGIN_TMP, PRELOAD_VALUE, TARGET, STAGED, ANCHORS, EXTRA_STEPS
+    mf_path = os.environ.get("ZVP_MANIFEST_FILE", "")
+    if not mf_path or not os.path.isfile(mf_path):
+        return
+    with open(mf_path, "r", encoding="utf-8") as f:
+        mf = json.load(f)
+    if mf.get("schema_version") != 1:
+        raise RuntimeError("Root 脚本不支持当前清单 schema_version")
+    SUPPORTED = dict(mf["firmwares"])
+    ANCHORS = list(mf["anchors"])
+    inst = mf["install"]
+    REMOTE_PLUGIN_TMP = inst["remote_tmp_path"]
+    STAGED = inst["staged_path"]
+    TARGET = inst["target_path"]
+    PRELOAD_VALUE = inst["preload_value"]
+    EXTRA_STEPS = list(inst.get("extra_steps", []))
+
+
+_load_manifest_override()
 
 
 def digest(data):
@@ -39,8 +70,6 @@ def precheck(cam):
     return dict(version=version, label=SUPPORTED[version], warm_mode="0")
 
 
-TARGET = "/log/libzve10plugin.so"
-STAGED = "/log/.zvp_tmp"
 TOOLS = {"sha": "sha256sum", "bbsha": "busybox sha256sum",
          "cmp": "cmp", "bbcmp": "busybox cmp"}
 
@@ -129,14 +158,15 @@ def inspect_state(cam, emit, check=lambda: None):
 
 
 def verify_firmware_anchors(cam, emit):
-    """Verify Gen 1 ZV-E10 2.02/2.03 stock baseline bytes (libNetService + CautionConfig)."""
+    """Verify stock baseline bytes declared in manifest anchors."""
     require_mount(cam)
     tmp = "/tmp/jiritsu/_zvp_slices.bin"
-    cmd = (
-        "(dd if=/usr/lib/libNetService.so bs=1 skip=416440 count=4 2>/dev/null; "
-        "dd if=/usr/lib/CautionConfig.so bs=1 skip=14121188 count=1 2>/dev/null) > " + tmp
+    expected = b"".join(bytes.fromhex(a["hex"]) for a in ANCHORS)
+    dd_seq = "; ".join(
+        f"dd if={a['path']} bs=1 skip={int(a['offset'])} count={len(bytes.fromhex(a['hex']))} 2>/dev/null"
+        for a in ANCHORS
     )
-    rc, _ = cam.sh(cmd, timeout=35.0)
+    rc, _ = cam.sh(f"({dd_seq}) > {tmp}", timeout=35.0)
     if rc != 0:
         raise RuntimeError(f"无法读取原厂固件基线字节（状态 {rc}），已停止")
     try:
@@ -146,10 +176,10 @@ def verify_firmware_anchors(cam, emit):
             cam.C().delete_file(tmp)
         except Exception:
             pass
-    if r_rc != 1 or len(raw) != 5 or raw[:4] != b"\x90\xb5\x95\xb0" or raw[4:5] != b"\x20":
+    if r_rc != 1 or raw != expected:
         got = raw.hex() if isinstance(raw, (bytes, bytearray)) else ""
         raise RuntimeError(f"固件原厂基线字节校验未通过（实收 {got}），禁止安装")
-    emit("log", message="原厂固件字节锚点校验通过（90 b5 95 b0 / 20）")
+    emit("log", message=f"原厂固件字节锚点校验通过（{expected.hex()}）")
 
 
 def preflight(cam, emit, check):
@@ -311,12 +341,22 @@ def install(cam, blob, expected, check, emit, method):
     _verify_file(cam, method, STAGED, expected, len(blob))
     emit("log", message="临时副本校验通过 · " + method)
     check()
-    _steps(cam, [
-        ("moved", "替换目标文件", f"mv -f {STAGED} {TARGET}"),
-        ("clear_bg", "清理旧看门狗计数", "rm -f /tmp/zvp_boot_guard"),
+    commit = [("moved", "替换目标文件", f"mv -f {STAGED} {TARGET}")]
+    for idx, step in enumerate(EXTRA_STEPS):
+        op, p = step["op"], step["path"]
+        if op == "rm_safe":
+            commit.append((f"extra{idx}", f"执行清单步骤（{op}）", f"rm -f {p}"))
+        elif op == "mkdir":
+            commit.append((f"extra{idx}", f"执行清单步骤（{op}）", f"mkdir -p {p}"))
+        elif op == "chmod_0755":
+            commit.append((f"extra{idx}", f"执行清单步骤（{op}）", f"chmod 0755 {p}"))
+        else:
+            raise RuntimeError(f"不支持的清单动作：{op}")
+    commit += [
         ("synced", "文件同步", "sync"),
-        ("installed", "应用加载配置", f"change_mode.sh p {PRELOAD_VALUE}")
-    ], emit, 95.0)
+        ("installed", "应用加载配置", f"change_mode.sh p {PRELOAD_VALUE}"),
+    ]
+    _steps(cam, commit, emit, 95.0)
     emit("installed")
     check()
     emit("phase", stage="verify", message="核对目标文件、启动模式和加载配置")

@@ -37,6 +37,7 @@ internal class InstallRun(
     private val keys: SenserKeys,
     private val payload: ByteArray,
     private val catalog: VersionCatalog,
+    private val manifest: InstallManifest = InstallManifest.DEFAULT,
     private val suFound: Boolean = false,
     private val front: () -> Boolean,
     private val clock: () -> Long,
@@ -412,6 +413,7 @@ internal class InstallRun(
     suspend fun run() {
         try {
             if (!senserPort.supported()) throw LinkError("手机未报告 USB Host 支持")
+            log("安装清单 · v${manifest.manifestVersion}（${manifest.sourceLabel}）· 目标 ${manifest.targetPath}")
 
             // 1. Check if 0336 is already attached; otherwise check Shizuku FIRST before downloading.
             val existing = runCatching { senserPort.singleTarget() }.getOrNull()
@@ -534,7 +536,7 @@ internal class InstallRun(
 
                     if (rollbackOnly) {
                         show(Phase.INST_PRECHECK, "正在读取当前启动配置与插件状态", "确认后再恢复原厂 dmode=3。")
-                        val state = PluginInstaller.inspectState(cam, checkLink, ::log)
+                        val state = PluginInstaller.inspectState(cam, checkLink, ::log, manifest)
                         val label = catalog.describe(state, null)
                         ui = ui.copy(camera = CameraInfo("ZV-E10", state.firmware))
                         val proceed = waitForUserConfirmation(svcNode, handle, cam, state, label, null)
@@ -547,7 +549,7 @@ internal class InstallRun(
                             writing = true
                             cam.writing = true
                             show(Phase.INST_WRITE, "正在恢复原厂引导（dmode=3）", "请勿拔线或断电。")
-                            PluginInstaller.disablePreload(cam, checkLink, ::log)
+                            PluginInstaller.disablePreload(cam, checkLink, ::log, manifest)
                             ui = ui.copy(
                                 pluginState = state.copy(configured = false, dmode = "3", preloadState = "未读到", bootGuard = BootGuardStatus(present = false)),
                                 pluginLabel = "已停用插件引导（dmode=3）"
@@ -562,7 +564,7 @@ internal class InstallRun(
                         }
                     } else if (inspectOnly) {
                         show(Phase.INST_PRECHECK, "正在检查相机插件与启动配置", "只读检查，不会修改相机文件或设置。")
-                        val state = PluginInstaller.inspectState(cam, checkLink, ::log)
+                        val state = PluginInstaller.inspectState(cam, checkLink, ::log, manifest)
                         val label = catalog.describe(state, null)
                         ui = ui.copy(
                             camera = CameraInfo("ZV-E10", state.firmware),
@@ -579,7 +581,7 @@ internal class InstallRun(
                     } else {
                         val dl = checkNotNull(download)
                         show(Phase.INST_PRECHECK, "正在预检固件、启动设置与插件状态", "请保持接线与前台。")
-                        val preflight = PluginInstaller.preflight(cam, checkLink, ::log)
+                        val preflight = PluginInstaller.preflight(cam, checkLink, ::log, manifest)
                         val label = catalog.describe(preflight.state, dl.release)
                         ui = ui.copy(camera = CameraInfo("ZV-E10", preflight.state.firmware))
                         val proceed = waitForUserConfirmation(svcNode, handle, cam, preflight.state, label, dl.release)
@@ -601,7 +603,8 @@ internal class InstallRun(
                                 method = preflight.method,
                                 check = checkLink,
                                 onStage = { p, t, d -> show(p, t, d) },
-                                log = ::log
+                                log = ::log,
+                                manifest = manifest
                             )
                             ui = ui.copy(
                                 pluginLabel = "已安装 · ${dl.release.label}",

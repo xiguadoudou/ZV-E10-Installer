@@ -62,16 +62,26 @@ internal object PluginInstaller {
         "v=UNKNOWN; if [ -r /proc/cmdline ]; then read -r c < /proc/cmdline 2>/dev/null; for w in \$c; do case \"\$w\" in warm.mode=*) v=\"\$w\"; break;; esac; done; fi; echo $tok/cmdline_warm=\"\$v\""
     )
 
-    internal fun parseAnchorBytes(raw: ByteArray): Pair<Boolean, String> {
-        if (raw.size != 5) return false to "固件基线字节长度异常（实收 ${raw.size}/5 字节）"
-        val net = raw.copyOfRange(0, 4)
-        val caution = raw.copyOfRange(4, 5)
-        val netHex = net.joinToString(" ") { "%02x".format(Locale.ROOT, it) }
-        val cautionHex = "%02x".format(Locale.ROOT, caution[0])
-        val netOk = net.contentEquals(NETSVC_EXPECT)
-        val cautionOk = caution.contentEquals(CAUTION_EXPECT)
-        val detail = "libNetService=$netHex(${if (netOk) "OK" else "不符"}) · CautionConfig=$cautionHex(${if (cautionOk) "OK" else "不符"})"
-        return (netOk && cautionOk) to detail
+    internal fun parseAnchorBytes(
+        raw: ByteArray,
+        anchors: List<FirmwareAnchor> = InstallManifest.DEFAULT.anchors
+    ): Pair<Boolean, String> {
+        val total = anchors.sumOf { it.expectedBytes.size }
+        if (raw.size != total) return false to "固件基线字节长度异常（实收 ${raw.size}/$total 字节）"
+        var pos = 0
+        var allOk = true
+        val parts = mutableListOf<String>()
+        for (a in anchors) {
+            val expect = a.expectedBytes
+            val slice = raw.copyOfRange(pos, pos + expect.size)
+            pos += expect.size
+            val ok = slice.contentEquals(expect)
+            if (!ok) allOk = false
+            val hex = slice.joinToString(" ") { "%02x".format(Locale.ROOT, it) }
+            val shortName = a.path.substringAfterLast('/').removeSuffix(".so")
+            parts.add("$shortName=$hex(${if (ok) "OK" else "不符"})")
+        }
+        return allOk to parts.joinToString(" · ")
     }
 
     internal fun parseBootGuardBytes(raw: ByteArray): BootGuardStatus {
@@ -90,10 +100,17 @@ internal object PluginInstaller {
         )
     }
 
-    private fun verifyFirmwareAnchors(cam: CamSession, requireMatch: Boolean, log: (String) -> Unit): Pair<Boolean, String> {
+    private fun verifyFirmwareAnchors(
+        cam: CamSession,
+        manifest: InstallManifest,
+        requireMatch: Boolean,
+        log: (String) -> Unit
+    ): Pair<Boolean, String> {
         requireMount(cam)
-        val cmd = "(dd if=$NETSVC_SO_PATH bs=1 skip=$NETSVC_OFFSET count=4 2>/dev/null; " +
-            "dd if=$CAUTION_SO_PATH bs=1 skip=$CAUTION_OFFSET count=1 2>/dev/null) > $REMOTE_SLICES_TMP"
+        val ddSeq = manifest.anchors.joinToString("; ") { a ->
+            "dd if=${a.path} bs=1 skip=${a.offset} count=${a.expectedBytes.size} 2>/dev/null"
+        }
+        val cmd = "($ddSeq) > $REMOTE_SLICES_TMP"
         val (rc, _) = cam.sh(cmd, timeoutMs = 35000L)
         if (rc != 0) {
             if (requireMatch) throw LinkError("无法读取原厂固件基线字节（状态 $rc）", "为防止在不兼容固件上误写，已停止。")
@@ -105,23 +122,24 @@ internal object PluginInstaller {
         } finally {
             runCatching { cam.jiritsuDelete(REMOTE_SLICES_TMP) }
         }
-        val (ok, detail) = parseAnchorBytes(raw)
+        val (ok, detail) = parseAnchorBytes(raw, manifest.anchors)
         log("原厂固件字节锚点 · $detail")
         if (requireMatch && !ok) {
             throw LinkError(
                 "固件原厂基线字节校验未通过",
-                "检测到 $detail（期望 90 b5 95 b0 / 20）。此固件可能过旧或已被修改，禁止安装，请先官方升级至 ZV-E10 2.02/2.03。"
+                "检测到 $detail。此固件可能过旧或已被修改，禁止安装。"
             )
         }
         return ok to detail
     }
 
-    private fun readBootGuard(cam: CamSession, log: (String) -> Unit): BootGuardStatus {
+    private fun readBootGuard(cam: CamSession, manifest: InstallManifest, log: (String) -> Unit): BootGuardStatus {
         val tok = token()
-        val cmd = "if [ -f $REMOTE_BOOT_GUARD ]; then cp $REMOTE_BOOT_GUARD $REMOTE_BG_TMP && echo $tok/bg=1; else echo $tok/bg=0; fi"
+        val bgPath = manifest.bootGuardPath
+        val cmd = "if [ -f $bgPath ]; then cp $bgPath $REMOTE_BG_TMP && echo $tok/bg=1; else echo $tok/bg=0; fi"
         val (rc, out) = cam.sh(cmd, timeoutMs = 25000L)
         if (rc != 0 || "$tok/bg=1" !in out) {
-            log("看门狗状态 · 无 /tmp/zvp_boot_guard（健康或未触发）")
+            log("看门狗状态 · 无 $bgPath（健康或未触发）")
             return BootGuardStatus(present = false)
         }
         val raw = try {
@@ -162,27 +180,28 @@ internal object PluginInstaller {
     private fun parseSha(value: String): String =
         SHA_REGEX.matchEntire(value)?.groupValues?.get(1)?.lowercase(Locale.ROOT) ?: ""
 
-    private fun readFirmware(cam: CamSession): String {
+    private fun readFirmware(cam: CamSession, manifest: InstallManifest): String {
         requireMount(cam)
         val (rc, text) = cam.sh("cat /version.txt 2>/dev/null", timeoutMs = 25000L)
         val versions = VERSION_REGEX.findAll(text).map { it.value }.toSet()
         if (rc != 0 || versions.size != 1) throw LinkError("无法确认唯一的相机固件版本")
         val version = versions.single()
-        if (version !in SUPPORTED) {
-            throw LinkError("不支持固件 $version", "本版仅支持指定的 ZV-E10 2.02 / 2.03 固件。")
+        if (version !in manifest.firmwares) {
+            val labels = manifest.firmwares.values.distinct().joinToString(" / ")
+            throw LinkError("不支持固件 $version", "当前清单仅支持指定的 ZV-E10 $labels 固件。")
         }
         return version
     }
 
-    private fun precheck(cam: CamSession): Pair<String, String> {
-        val version = readFirmware(cam)
+    private fun precheck(cam: CamSession, manifest: InstallManifest): Pair<String, String> {
+        val version = readFirmware(cam, manifest)
         val (rc, text) = cam.sh("grep '^warm[.]mode=' /setting/kemco.txt 2>/dev/null", timeoutMs = 25000L)
         val values = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
         if (rc != 0 || values != listOf("warm.mode=0")) {
             val value = values.firstOrNull()?.take(35) ?: "无法读取"
             throw LinkError("启动设置不符合要求（$value）", "未修改相机启动设置。")
         }
-        return version to SUPPORTED.getValue(version)
+        return version to manifest.firmwares.getValue(version)
     }
 
     private fun probeTools(cam: CamSession, log: (String) -> Unit): List<String> {
@@ -220,6 +239,7 @@ internal object PluginInstaller {
 
     private fun readState(
         cam: CamSession,
+        manifest: InstallManifest,
         version: String,
         method: String?,
         requireWarm: Boolean,
@@ -233,10 +253,11 @@ internal object PluginInstaller {
         lines.addAll(runtimeDiagLines(tok))
         val keys = mutableSetOf("inspect", "mode", "preload", "warm", "ssboot", "cmdline_warm", "target", "temp", "end")
         val sha = method?.takeIf { it == "sha256sum" || it == "busybox sha256sum" }
-        for ((name, path) in listOf("target" to TARGET, "temp" to STAGED)) {
+        val dir = manifest.targetDir
+        for ((name, path) in listOf("target" to manifest.targetPath, "temp" to manifest.stagedPath)) {
             lines.add(
                 "if [ -f $path ]; then echo $tok/$name=file; " +
-                    "elif [ -d /log ] && [ -r /log ] && [ -x /log ] && [ ! -e $path ]; " +
+                    "elif [ -d $dir ] && [ -r $dir ] && [ -x $dir ] && [ ! -e $path ]; " +
                     "then echo $tok/$name=absent; else echo $tok/$name=unknown; fi"
             )
             if (sha != null) {
@@ -266,19 +287,20 @@ internal object PluginInstaller {
         val mode = data["mode"].takeIf { it == "3p" || it == "3" } ?: "其他或未读到"
         val warm = data["warm"].takeIf { it == "warm.mode=0" || it == "warm.mode=2" }?.substring(10) ?: "其他或未读到"
         val config = data.getValue("preload")
+        val expectedPreload = manifest.preloadValue
         val preload = when (config) {
-            PRELOAD_VALUE -> "匹配"
+            expectedPreload -> "匹配"
             "UNKNOWN" -> "未读到"
             else -> "不匹配"
         }
         val configured: Boolean? = when {
-            mode == "3" || config !in setOf("UNKNOWN", PRELOAD_VALUE) -> false
-            mode == "3p" && config == PRELOAD_VALUE -> true
+            mode == "3" || config !in setOf("UNKNOWN", expectedPreload) -> false
+            mode == "3p" && config == expectedPreload -> true
             else -> null
         }
         val targetRaw = data.getValue("target")
         val tempRaw = data.getValue("temp")
-        val fwLabel = SUPPORTED.getValue(version)
+        val fwLabel = manifest.firmwares.getValue(version)
         val ssboot = data["ssboot"]?.trim()?.takeIf { it.isNotEmpty() && it != "UNKNOWN" }
         val cmdlineWarm = data["cmdline_warm"]?.trim()?.removePrefix("warm.mode=")?.takeIf { it.isNotEmpty() && it != "UNKNOWN" }
         if (ssboot != null || cmdlineWarm != null) {
@@ -291,7 +313,7 @@ internal object PluginInstaller {
             if (bootGuard?.tripped == true) append("\n⚠️ 看门狗已熔断（trip=${bootGuard.tripCount}，fail=${bootGuard.failCount}）")
             if (ssboot == "snapshot") append("\n⚠️ 当前处于 WBI 暖启动快照中，安装后务必扣电池真冷启动")
             when {
-                targetRaw == "absent" && (mode == "3p" || config == PRELOAD_VALUE) ->
+                targetRaw == "absent" && (mode == "3p" || config == expectedPreload) ->
                     append("\n加载设置与目标文件不一致，请勿重复安装")
                 targetRaw == "absent" && tempRaw == "file" ->
                     append("\n只发现临时副本，未确认文件替换完成")
@@ -318,41 +340,51 @@ internal object PluginInstaller {
         )
     }
 
-    fun inspectState(cam: CamSession, check: () -> Unit, log: (String) -> Unit): CameraPluginState {
-        val version = readFirmware(cam)
+    fun inspectState(
+        cam: CamSession,
+        check: () -> Unit,
+        log: (String) -> Unit,
+        manifest: InstallManifest = InstallManifest.DEFAULT
+    ): CameraPluginState {
+        val version = readFirmware(cam, manifest)
         check()
-        val anchor = verifyFirmwareAnchors(cam, requireMatch = false, log = log)
+        val anchor = verifyFirmwareAnchors(cam, manifest, requireMatch = false, log = log)
         check()
-        val bg = readBootGuard(cam, log)
+        val bg = readBootGuard(cam, manifest, log)
         check()
         val tools = probeTools(cam, log)
         check()
-        return readState(cam, version, tools.firstOrNull(), requireWarm = false, anchor = anchor, bootGuard = bg, log = log)
+        return readState(cam, manifest, version, tools.firstOrNull(), requireWarm = false, anchor = anchor, bootGuard = bg, log = log)
     }
 
-    fun preflight(cam: CamSession, check: () -> Unit, log: (String) -> Unit): PreflightResult {
-        val (version, _) = precheck(cam)
+    fun preflight(
+        cam: CamSession,
+        check: () -> Unit,
+        log: (String) -> Unit,
+        manifest: InstallManifest = InstallManifest.DEFAULT
+    ): PreflightResult {
+        val (version, _) = precheck(cam, manifest)
         check()
-        val anchor = verifyFirmwareAnchors(cam, requireMatch = true, log = log)
+        val anchor = verifyFirmwareAnchors(cam, manifest, requireMatch = true, log = log)
         check()
-        val bg = readBootGuard(cam, log)
+        val bg = readBootGuard(cam, manifest, log)
         check()
         val tools = probeTools(cam, log)
         val method = tools.firstOrNull()
             ?: throw LinkError("相机没有通过测试的 SHA-256 或逐字节比对工具", "未上传插件。")
         log("本次文件校验使用 $method")
         check()
-        val state = readState(cam, version, method, requireWarm = true, anchor = anchor, bootGuard = bg, log = log)
+        val state = readState(cam, manifest, version, method, requireWarm = true, anchor = anchor, bootGuard = bg, log = log)
         check()
         return PreflightResult(state, method)
     }
 
-    /**
-     * Safe stock rollback (upstream `--disable-preload` + `--reset-boot-guard`):
-     * restores `dmode=3`, empties `/setting/mode/preload`, removes `/tmp/zvp_boot_guard`, syncs,
-     * and verifies the result. Never touches `/etc/ld.so.preload` or `/setting/kemco.txt`.
-     */
-    fun disablePreload(cam: CamSession, check: () -> Unit, log: (String) -> Unit) {
+    fun disablePreload(
+        cam: CamSession,
+        check: () -> Unit,
+        log: (String) -> Unit,
+        manifest: InstallManifest = InstallManifest.DEFAULT
+    ) {
         requireMount(cam)
         check()
         runSteps(
@@ -360,7 +392,7 @@ internal object PluginInstaller {
             listOf(
                 Triple("mode3", "恢复原厂启动模式（dmode=3）", "change_mode.sh 3"),
                 Triple("clear_preload", "清空 preload 注入配置", "echo -n > /setting/mode/preload"),
-                Triple("clear_bg", "清理开机看门狗计数", "rm -f $REMOTE_BOOT_GUARD"),
+                Triple("clear_bg", "清理开机看门狗计数", "rm -f ${manifest.bootGuardPath}"),
                 Triple("synced", "同步文件系统", "sync")
             ),
             timeoutMs = 65000L,
@@ -403,13 +435,14 @@ internal object PluginInstaller {
 
     private fun verifyFile(
         cam: CamSession,
+        manifest: InstallManifest,
         method: String,
         path: String,
         expectedSha: String,
         size: Int,
         final: Boolean
     ) {
-        if (method !in TOOLS.values || path !in setOf(STAGED, TARGET)) {
+        if (method !in TOOLS.values || path !in setOf(manifest.stagedPath, manifest.targetPath)) {
             throw LinkError("校验选项无效")
         }
         val tok = token()
@@ -424,7 +457,7 @@ internal object PluginInstaller {
         if (method.endsWith("sha256sum")) {
             lines.add(hashLine(tok, "content", method, path))
         } else {
-            lines.add("$method $REMOTE_PLUGIN_TMP $path >/dev/null 2>&1; echo $tok/content=\$?")
+            lines.add("$method ${manifest.remoteTmpPath} $path >/dev/null 2>&1; echo $tok/content=\$?")
         }
         lines.add("echo $tok/end=1")
         val (code, out) = cam.sh(lines.joinToString("\n"), timeoutMs = 65000L)
@@ -440,7 +473,7 @@ internal object PluginInstaller {
         }
         if (!ok) throw LinkError("${label}未通过，$method 未能确认内容一致")
         if (final) {
-            val wanted = mapOf("mode" to "3p", "preload" to PRELOAD_VALUE, "warm" to "warm.mode=0")
+            val wanted = mapOf("mode" to "3p", "preload" to manifest.preloadValue, "warm" to "warm.mode=0")
             for ((k, v) in wanted) {
                 if (fields[k] != v) throw LinkError("最终校验未通过，检查项 $k")
             }
@@ -454,7 +487,8 @@ internal object PluginInstaller {
         method: String,
         check: () -> Unit,
         onStage: (Phase, String, String) -> Unit,
-        log: (String) -> Unit
+        log: (String) -> Unit,
+        manifest: InstallManifest = InstallManifest.DEFAULT
     ) {
         if (blob.isEmpty() || sha256Hex(blob) != expectedSha) {
             throw LinkError("插件内容与本次发布摘要不符")
@@ -464,45 +498,46 @@ internal object PluginInstaller {
         requireMount(cam)
         check()
         onStage(Phase.INST_UPLOAD, "正在上传插件 · ${String.format(Locale.US, "%,d", blob.size)} 字节", "请勿断电、拔线、操作相机或切换应用。")
-        val (resp, _) = cam.write(REMOTE_PLUGIN_TMP, blob)
+        val (resp, _) = cam.write(manifest.remoteTmpPath, blob)
         if (resp != 1L) throw LinkError("上传未确认（resp=$resp）")
         onStage(Phase.INST_READBACK, "正在回读暂存文件，核对 SHA-256", "请保持接线与前台。")
         check()
-        val (rc, uploaded) = cam.read(REMOTE_PLUGIN_TMP)
+        val (rc, uploaded) = cam.read(manifest.remoteTmpPath)
         if (rc != 1L || uploaded.isEmpty() || sha256Hex(uploaded) != expectedSha) {
             throw LinkError("暂存文件回读不一致，未替换插件")
         }
         log("上传并回读校验通过 · ${blob.size} 字节")
         check()
         onStage(Phase.INST_WRITE, "准备临时副本，校验通过后才替换插件", "请勿断电、拔线或切换应用。")
-        runSteps(
-            cam,
-            listOf(
-                Triple("copy", "复制到临时文件", "cp $REMOTE_PLUGIN_TMP $STAGED"),
-                Triple("chmod", "设置临时文件权限", "chmod 0755 $STAGED")
-            ),
-            timeoutMs = 65000L,
-            log = log
-        )
+        val prepSteps = mutableListOf<Triple<String, String, String>>()
+        if (manifest.targetDir != "/log") {
+            prepSteps.add(Triple("mkdir", "准备目标目录", "mkdir -p ${manifest.targetDir}"))
+        }
+        prepSteps.add(Triple("copy", "复制到临时文件", "cp ${manifest.remoteTmpPath} ${manifest.stagedPath}"))
+        prepSteps.add(Triple("chmod", "设置临时文件权限", "chmod 0755 ${manifest.stagedPath}"))
+        runSteps(cam, prepSteps, timeoutMs = 65000L, log = log)
         check()
-        verifyFile(cam, method, STAGED, expectedSha, blob.size, final = false)
+        verifyFile(cam, manifest, method, manifest.stagedPath, expectedSha, blob.size, final = false)
         log("临时副本校验通过 · $method")
         check()
-        runSteps(
-            cam,
-            listOf(
-                Triple("moved", "替换目标文件", "mv -f $STAGED $TARGET"),
-                Triple("clear_bg", "清理旧看门狗计数", "rm -f $REMOTE_BOOT_GUARD"),
-                Triple("synced", "文件同步", "sync"),
-                Triple("installed", "应用加载配置", "change_mode.sh p $PRELOAD_VALUE")
-            ),
-            timeoutMs = 95000L,
-            log = log
+        val commitSteps = mutableListOf(
+            Triple("moved", "替换目标文件", "mv -f ${manifest.stagedPath} ${manifest.targetPath}")
         )
+        manifest.extraSteps.forEachIndexed { idx, step ->
+            val opCmd = when (step.op) {
+                SafeStepOp.RM_SAFE -> "rm -f ${step.path}"
+                SafeStepOp.MKDIR -> "mkdir -p ${step.path}"
+                SafeStepOp.CHMOD_0755 -> "chmod 0755 ${step.path}"
+            }
+            commitSteps.add(Triple("extra$idx", "执行清单步骤（${step.op.wire}）", opCmd))
+        }
+        commitSteps.add(Triple("synced", "文件同步", "sync"))
+        commitSteps.add(Triple("installed", "应用加载配置", "change_mode.sh p ${manifest.preloadValue}"))
+        runSteps(cam, commitSteps, timeoutMs = 95000L, log = log)
         log("目标文件与加载配置已写入")
         check()
         onStage(Phase.INST_VERIFY, "正在最终校验目标文件与启动配置", "请保持接线，即将完成。")
-        verifyFile(cam, method, TARGET, expectedSha, blob.size, final = true)
+        verifyFile(cam, manifest, method, manifest.targetPath, expectedSha, blob.size, final = true)
         check()
         log("最终校验全部通过")
     }
