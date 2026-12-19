@@ -10,7 +10,7 @@ internal object MountInfo {
     private val mountId = Regex("[1-9][0-9]{0,19}")
     private val numbers = Regex("([1-9][0-9]{0,3}):(0|[1-9][0-9]{0,6})")
     private val optional = Regex("unbindable|(?:shared|master|propagate_from):[1-9][0-9]{0,19}")
-    private val types = setOf("vfat", "msdos", "fat", "exfat", "texfat", "sdfat")
+    private val types = setOf("vfat", "msdos", "fat", "exfat", "texfat", "sdfat", "ufsd", "exfat_core")
 
     private fun mode(options: String): String? {
         val fields = options.split(',')

@@ -133,7 +133,7 @@ internal class InstallRun(
                 if (granted()) break
                 if (ticket.answered) {
                     val t = answeredAt ?: clock().also { answeredAt = it }
-                    if (clock() - t >= 900L) throw LinkError("Android 未授予 USB 访问权限", "未打开设备，不会重复弹窗。")
+                    if (clock() - t >= 1500L) throw LinkError("Android 未授予 USB 访问权限", "未打开设备，不会重复弹窗。")
                 }
                 pause(120)
             }
@@ -148,7 +148,7 @@ internal class InstallRun(
         var last: Diagnosis? = null
         var seen = 0
         while (clock() < end) {
-            foreground()
+            resume(4000L)
             sameMsc(node)
             val listing = bridge.listing()
             val volumes = local()
@@ -176,7 +176,7 @@ internal class InstallRun(
     private suspend fun waitSettleFallback(
         node: Node,
         target: Target,
-        guard: () -> Unit
+        guard: suspend () -> Unit
     ) {
         val settleMs = 6000L
         log("系统限制读取内核磁盘计数（SELinux），改用 6 秒静置等待后由系统安全弹出")
@@ -212,8 +212,8 @@ internal class InstallRun(
         val end = begin + IoWindow.LIMIT_MS
         var lastDisplay = -1L
         var sampledOnce = false
-        fun guard() {
-            foreground()
+        suspend fun guard() {
+            resume(4000L)
             sameMsc(node)
             if (watch.notice != Notice.NONE || !Pairing.pinned(target, local())) {
                 throw LinkError("存储状态已变化，已取消自动弹出")
@@ -258,25 +258,48 @@ internal class InstallRun(
         throw LinkError("60 秒内未确认连续空闲", "请关闭访问相机的文件管理器或相册后重试。")
     }
 
-    private suspend fun verifyEject(node: Node, target: Target, watch: Notices, link: ProbeLink) {
-        val end = clock() + 12000L
+    private suspend fun verifyEject(node: Node, target: Target, watch: Notices, link: ProbeLink): Boolean {
+        val begin = clock()
+        val end = begin + 12000L
+        var dualChannelVerified = false
         while (watch.notice != Notice.COMPLETE && clock() < end) {
-            if (watch.notice == Notice.INVALID) throw LinkError("收到非预期的存储事件")
             sameMsc(node)
+            val waited = clock() - begin
+            if (watch.notice == Notice.INVALID || waited >= 3500L) {
+                if (Pairing.gone(target, bridge.listing(), local())) {
+                    dualChannelVerified = true
+                    break
+                }
+                if (watch.notice == Notice.INVALID) throw LinkError("收到非预期的存储事件")
+            }
             pause(120)
         }
-        if (watch.notice != Notice.COMPLETE) throw LinkError("未收到同一卷的完整弹出通知")
-        log("收到同一卷 EJECT → UNMOUNTED")
-        repeat(2) {
-            pause(650)
-            if (!Pairing.gone(target, bridge.listing(), local()) || watch.notice != Notice.COMPLETE) {
-                throw LinkError("弹出后的两处存储状态不一致")
+        if (watch.notice == Notice.COMPLETE) {
+            log("收到同一卷 EJECT → UNMOUNTED")
+            repeat(2) {
+                pause(650)
+                if (!Pairing.gone(target, bridge.listing(), local()) || watch.notice != Notice.COMPLETE) {
+                    throw LinkError("弹出后的两处存储状态不一致")
+                }
+                sameMsc(node)
+                bridge.checkSession()
             }
-            sameMsc(node)
-            bridge.checkSession()
+        } else if (dualChannelVerified) {
+            log("系统双通道确认存储已安全卸载（兼容部分机型广播顺序）")
+            repeat(3) {
+                pause(500)
+                if (!Pairing.gone(target, bridge.listing(), local())) {
+                    throw LinkError("弹出后的两处存储状态不一致")
+                }
+                sameMsc(node)
+                bridge.checkSession()
+            }
+        } else {
+            throw LinkError("未收到同一卷的完整弹出通知")
         }
-        foreground()
+        resume(3000L)
         if (!link.descriptorOk()) throw LinkError("弹出后原 USB 连接描述符已变化")
+        return dualChannelVerified
     }
 
     private suspend fun switchFromMsc(node: Node): String? {
@@ -303,30 +326,33 @@ internal class InstallRun(
                 bridge.bindDisk(node, target)
                 sameMsc(node)
                 foreground()
-                if (link.driver() != "usb-storage") throw LinkError("无法确认原 USB 存储驱动，未请求弹出")
+                val preDriver = link.driver()
+                if (preDriver != "usb-storage" && preDriver != "uas") {
+                    throw LinkError("无法确认原 USB 存储驱动（$preDriver），未请求弹出")
+                }
                 waitIdle(node, target, watch)
                 bridge.eject(target) {
                     foreground()
                     sameMsc(node)
-                    if (link.driver() != "usb-storage") throw LinkError("弹出前原驱动发生变化")
+                    if (link.driver() != preDriver) throw LinkError("弹出前原驱动发生变化")
                     if (watch.notice != Notice.NONE || !Pairing.pinned(target, local())) {
                         throw LinkError("最终核对时卷已变化")
                     }
                     show(Phase.EJECT, "正在安全弹出相机存储", "保持接线，等待系统完成。")
                 }
                 show(Phase.VERIFY, "正在复核弹出结果", "核对卸载通知、挂载状态与 USB 授权。")
-                verifyEject(node, target, watch, link)
+                val dualChannelEject = verifyEject(node, target, watch, link)
                 show(Phase.INST_SWITCH, "正在切换相机到服务模式（0336）", "保持原线不动。切换时设备短暂消失属正常现象，请勿拔线。")
                 mscInfo = runInquiryAndSwitch(
                     link = link,
-                    expectedDriver = "usb-storage",
+                    expectedDriver = preDriver,
                     guard = { held ->
                         if (!front()) throw LinkError("切换期间已离开前台")
                         if (held) {
                             val vols = local()
                             val ev = watch.notice
                             val removed = ev == Notice.REMOVED && vols.isEmpty()
-                            if (!Pairing.localGone(target, vols) || (ev != Notice.COMPLETE && !removed)) {
+                            if (!Pairing.localGone(target, vols) || (!dualChannelEject && ev != Notice.COMPLETE && !removed)) {
                                 throw LinkError("切换前存储状态已变化")
                             }
                         } else {

@@ -8,12 +8,12 @@
 手机 OTG 直连安装、更新与管理 **Sony ZV-E10（第一代，固件 2.02 / 2.03）** 的 [ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) 插件，**无需电脑**，支持 **Shizuku 免 Root** 与 **Root** 双模式。
 
 > [!TIP]
-> ### 立即下载（当前最新版：v1.0.6）
+> ### 立即下载（当前最新版：v1.0.7 · 主流机型兼容增强版）
 > | 下载方式 | 链接 | 说明 |
 > | :--- | :--- | :--- |
 > | **GitHub Releases（推荐）** | [前往下载最新版 APK](https://github.com/xiguadoudou/ZV-E10-Installer/releases/latest) | 始终指向最新正式版与更新日志 |
-> | **v1.0.6 APK 官方直链** | [ZV-E10-Installer-1.0.6.apk](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.0.6/ZV-E10-Installer-1.0.6.apk) | 约 22.2 MB · [SHA-256 校验文件](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.0.6/ZV-E10-Installer-1.0.6-SHA256.txt) |
-> | **国内加速镜像直链** | [通过 ghfast.top 下载 v1.0.6](https://ghfast.top/https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.0.6/ZV-E10-Installer-1.0.6.apk) | GitHub 访问较慢时使用 |
+> | **v1.0.7 APK 官方直链** | [ZV-E10-Installer-1.0.7.apk](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.0.7/ZV-E10-Installer-1.0.7.apk) | 约 22.2 MB · [SHA-256 校验文件](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.0.7/ZV-E10-Installer-1.0.7-SHA256.txt) |
+> | **国内加速镜像直链** | [通过 ghfast.top 下载 v1.0.7](https://ghfast.top/https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.0.7/ZV-E10-Installer-1.0.7.apk) | GitHub 访问较慢时使用 |
 
 ---
 
@@ -39,6 +39,16 @@
 | :--- | :--- | :--- |
 | **方式一：Shizuku 免 Root（推荐）** | 任意支持 OTG 与无线调试的 Android 手机 | 无需解锁 Bootloader / 无需 Root；纯 Kotlin 实现 `Sony-PMCA-RE` 两段认证与安全弹出 SD 卡（已在 Android 17 + ZV-E10 2.03 实测通过） |
 | **方式二：Root 模式（1.3.3 引擎）** | 已 Root（Magisk / KernelSU / APatch）的 `arm64-v8a` 手机 | 临时屏蔽系统挂载磁盘、免弹 USB 授权；结束后自动恢复原系统 USB 设置 |
+
+### 主流手机品牌设置速查（Shizuku 免 Root 模式）
+
+| 品牌 / 系统 | 建议前置设置 | 已内置兼容适配 |
+| :--- | :--- | :--- |
+| **荣耀 / 华为（MagicOS / HarmonyOS）** | 开发者选项开启「仅充电模式下允许 ADB 调试」+ 无线调试 | 已在 HONOR Android 17 + ZV-E10 2.03 完整实测通过 |
+| **小米 / 红米（HyperOS / MIUI）** | 开发者选项开启「USB 调试（安全设置）」 | 自动适配 Android 15/16 SELinux 屏蔽磁盘计数（6 秒静置复核）、应用双开卷、弹出广播差异 |
+| **OPPO / 一加 / 真我（ColorOS）** | 设置开启「OTG 连接」，开发者选项开启「禁止权限监控」 | 适配 Paragon `ufsd` exFAT 驱动、弹出后驱动自动解绑（`errno=61`）、系统弹窗短暂抢焦点容错 |
+| **vivo / iQOO（OriginOS）** | 设置 → 蓝牙与设备开启「OTG」，开启「USB 调试（安全设置）」 | 适配弹出双通道核对、系统分身/隐私空间内部卷 |
+| **三星（One UI） / Pixel（AOSP）** | 三星请勿在「自动拦截程序」中屏蔽 USB 命令 | 适配安全文件夹/Private Space 内部卷、带供电 Type-C 拓展坞（USB Hub） |
 
 ---
 

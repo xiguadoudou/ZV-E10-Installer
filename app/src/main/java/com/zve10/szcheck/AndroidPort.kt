@@ -34,6 +34,23 @@ internal interface Port {
 }
 internal class LinkError(val title: String, val guidance: String = "已停止访问。请复制本次日志。") : Exception(title)
 
+/** Harmless USB bus infrastructure (Hubs, Type-C Billboard/PD) that may coexist on OTG hubs or tablets. */
+internal fun isHarmlessUsbInfra(d: UsbDevice): Boolean {
+    if (d.vendorId == SONY) return false
+    if (d.deviceClass == UsbConstants.USB_CLASS_HUB || d.deviceClass == 0x11) {
+        return (0 until d.interfaceCount).none {
+            d.getInterface(it).interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE
+        }
+    }
+    if (d.deviceClass == UsbConstants.USB_CLASS_PER_INTERFACE && d.interfaceCount > 0) {
+        return (0 until d.interfaceCount).all {
+            val c = d.getInterface(it).interfaceClass
+            c == UsbConstants.USB_CLASS_HUB || c == 0x11
+        }
+    }
+    return false
+}
+
 /** UsbManager authorizes each connection. The driver query uses only that connection's descriptor. */
 internal class AndroidPort(private val app: Context, private val owner:(Int,Int)->String = ::currentDriver,
     private val readResponse:(Int,Int,ByteArray)->Int? = ::readInfoResponse,
@@ -43,7 +60,7 @@ internal class AndroidPort(private val app: Context, private val owner:(Int,Int)
         ?: throw LinkError("USB 服务不可用")
 
     override fun supported() = app.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
-    private fun cameras() = usb.deviceList.values.also { list ->
+    private fun cameras() = usb.deviceList.values.filterNot(::isHarmlessUsbInfra).also { list ->
         if (list.any { it.vendorId != SONY || it.productId != MSC })
             throw LinkError("检测到其他 USB 设备或模式", "请只连接一台处于大容量存储模式的 ZV-E10。")
     }

@@ -64,8 +64,12 @@ internal fun runInquiryAndSwitch(
     fun checkOriginal() {
         guard(false)
         if (!link.descriptorOk()) throw LinkError("设备描述符变化，未申请接口")
-        if (expectedDriver != null && link.driver() != expectedDriver) {
-            throw LinkError("原存储驱动已变化，未接管接口")
+        if (expectedDriver != null) {
+            val drv = link.driver()
+            val detached = drv == "查询失败 errno=61"
+            if (drv != expectedDriver && !detached) {
+                throw LinkError("原存储驱动已变化（$drv），未接管接口")
+            }
         }
         guard(false)
     }

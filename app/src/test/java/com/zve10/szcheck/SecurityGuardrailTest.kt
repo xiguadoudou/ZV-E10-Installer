@@ -302,4 +302,45 @@ class SecurityGuardrailTest {
         }
         assertTrue(failed)
     }
+
+    @Test
+    fun mainstreamOemCompatRulesHold() {
+        // 1. ColorOS / OxygenOS / MTK Paragon exFAT kernel driver (ufsd) & exfat_core
+        val target = Target("public:8,97", "abcd-9876")
+        val ufsdRow = "723 42 8:97 / /mnt/media_rw/abcd-9876 rw,nosuid,nodev - ufsd /dev/block/vold/public:8,97 rw"
+        assertEquals("8:97", MountInfo.address(ufsdRow, target))
+
+        // 2. Android 14-17 stub / work profile / dual apps / Samsung Knox internal volumes in sm list-volumes all
+        val allVolumes = listOf(
+            "private mounted null",
+            "emulated;0 mounted null",
+            "emulated;999 mounted null",
+            "stub:123 unmounted null",
+            "public:8,97 mounted ABCD-9876"
+        ).joinToString("\n")
+        assertEquals("public:8,97 mounted ABCD-9876", Pairing.publicRows(allVolumes))
+
+        // 3. Detached kernel driver (ENODATA errno=61) after verified eject is allowed in runInquiryAndSwitch
+        var claimed = false
+        var switched = false
+        val detachedLink = object : ProbeLink {
+            override fun descriptorOk() = true
+            override fun driver() = if (claimed) "usbfs" else "查询失败 errno=61"
+            override fun claim(force: Boolean): Boolean { claimed = true; return true }
+            override fun release() = true
+            override fun inquire(log: (String) -> Unit) = InquiryResult.NAME_WARNING
+            override fun cameraInfo(guard: () -> Unit, log: (String) -> Unit): CameraInfo = error("unused")
+            override fun switchToServiceMode(guard: () -> Unit, log: (String) -> Unit) { switched = true }
+            override fun close() {}
+        }
+        runInquiryAndSwitch(detachedLink, expectedDriver = "usb-storage", guard = {}, log = {})
+        assertTrue(claimed && switched)
+
+        // 4. Brand-specific OEM guidance
+        assertTrue(FailureGuide.oemTip("OPPO OnePlus")!!.contains("OTG 连接"))
+        assertTrue(FailureGuide.oemTip("Xiaomi Redmi")!!.contains("安全设置"))
+        assertTrue(FailureGuide.oemTip("vivo iQOO")!!.contains("OTG"))
+        assertTrue(FailureGuide.oemTip("samsung")!!.contains("自动拦截程序"))
+        assertTrue(FailureGuide.oemTip("HONOR")!!.contains("仅充电模式"))
+    }
 }

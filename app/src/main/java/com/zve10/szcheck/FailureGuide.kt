@@ -1,9 +1,37 @@
 package com.zve10.szcheck
 
+import android.os.Build
+
 /**
  * Produces structured, actionable recovery steps for both Shizuku and Root (1.3.3) modes.
  */
 internal object FailureGuide {
+    internal fun oemTip(brandInfo: String = currentBrandInfo()): String? {
+        val b = brandInfo.lowercase()
+        return when {
+            "xiaomi" in b || "redmi" in b || "poco" in b ->
+                "小米 / 红米提示：请在「开发者选项」中开启「USB 调试（安全设置）」，连接相机后勿切去文件管理。"
+            "oppo" in b || "oneplus" in b || "realme" in b ->
+                "OPPO / 一加 / 真我提示：请先在「设置 → 其他设置」开启「OTG 连接」，并在「开发者选项」开启「禁止权限监控」。"
+            "vivo" in b || "iqoo" in b ->
+                "vivo / iQOO 提示：请先在「设置 → 蓝牙与设备」开启「OTG」开关（5 分钟无连接会自动关闭），并开启「USB 调试（安全设置）」。"
+            "samsung" in b ->
+                "三星提示：请检查「设置 → 安全和隐私 → 自动拦截程序」，勿拦截 USB 数据线命令。"
+            "honor" in b || "huawei" in b ->
+                "荣耀 / 华为提示：请在「开发者选项」开启「仅充电模式下允许 ADB 调试」与无线调试。"
+            else -> null
+        }
+    }
+
+    private fun currentBrandInfo(): String = runCatching {
+        "${Build.MANUFACTURER.orEmpty()} ${Build.BRAND.orEmpty()}"
+    }.getOrDefault("")
+
+    private fun withOem(steps: List<String>, brandInfo: String): List<String> {
+        val tip = oemTip(brandInfo) ?: return steps
+        return steps + tip
+    }
+
     fun build(
         mode: InstallMode,
         phase: Phase,
@@ -11,7 +39,8 @@ internal object FailureGuide {
         detail: String,
         uncertain: Boolean,
         restoreNeeded: Boolean,
-        suFound: Boolean
+        suFound: Boolean,
+        brandInfo: String = currentBrandInfo()
     ): FailureAdvice {
         val text = "$title\n$detail".lowercase()
 
@@ -43,11 +72,11 @@ internal object FailureGuide {
             // Shizuku errors
             "未连接到 shizuku" in text || "shizuku 未" in text || "shizuku 已断开" in text -> FailureAdvice(
                 headline = "Shizuku 服务未启动",
-                steps = listOf(
+                steps = withOem(listOf(
                     "在手机「开发者选项」中开启「无线调试」（或通过电脑 ADB 启动）。",
                     "点下方「打开 Shizuku」，在其中配对并点击「启动」，直到显示「Shizuku 正在运行」。",
                     "返回本应用后重新开始（若已 Root，也可切换为「Root 模式」）。"
-                ),
+                ), brandInfo),
                 showOpenShizuku = true,
                 showSwitchToRoot = suFound
             )
@@ -161,22 +190,22 @@ internal object FailureGuide {
             // Missing SD card / volume match timeout
             "等待读取相机存储超时" in text || "sd 卡" in text -> FailureAdvice(
                 headline = "未识别到相机 SD 卡",
-                steps = listOf(
+                steps = withOem(listOf(
                     "Shizuku 模式需要在相机内保留一张可识别的 SD 卡（且未写保护损坏）。",
                     "确认相机已开机、处于「大容量存储」模式且数据线支持数据传输（非纯充电线）。",
                     "如果不想插卡，已 Root 手机可切换为「Root 模式（1.3.3 OTG）」。"
-                ),
+                ), brandInfo),
                 showSwitchToRoot = mode == InstallMode.SHIZUKU && suFound
             )
 
             // USB permission denied / timeout
             "usb 授权" in text || "usb 访问权限" in text || "授权超时" in text -> FailureAdvice(
                 headline = "Android USB 权限未授予",
-                steps = listOf(
+                steps = withOem(listOf(
                     "整个过程会出现 2 次系统 USB 弹窗（先 `0d95`，切换后再 `0336`），请每次都点「允许」。",
                     "点击「允许」后请立刻回到本应用并保持屏幕常亮、位于前台。",
                     "若手机熄屏或未弹出窗口，请在系统设置中确认 OTG 功能已开启后重试。"
-                )
+                ), brandInfo)
             )
 
             // Foreground lost
@@ -192,11 +221,11 @@ internal object FailureGuide {
             // Switch / 0336 timeout
             "0336" in text && "超时" in text || "等待相机连接超时" in text || "未找到就绪" in text -> FailureAdvice(
                 headline = "未检测到目标 USB 设备或切换超时",
-                steps = listOf(
+                steps = withOem(listOf(
                     "确认手机已开启 OTG 开关，使用能传数据的优质 Type-C/OTG 线（不要用纯充电线）。",
                     "确认相机电量充足且未自动关机，USB 连接模式为「大容量存储」。",
                     "若相机仍停在异常状态，请安全断线后关机、取出电池 5 秒重启再试。"
-                )
+                ), brandInfo)
             )
 
             // Port changed / multiple devices

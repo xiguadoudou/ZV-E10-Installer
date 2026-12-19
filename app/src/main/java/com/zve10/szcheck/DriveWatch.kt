@@ -53,7 +53,8 @@ internal class DriveWatch private constructor(private val app: Context, private 
             try {
                 val vol = IntentCompat.getParcelableExtra(intent, StorageVolume.EXTRA_STORAGE_VOLUME, StorageVolume::class.java)
                 val next = when {
-                    intent.action == Intent.ACTION_MEDIA_EJECT && vol?.mount() == Mount.EJECTING -> Notice.EJECT
+                    intent.action == Intent.ACTION_MEDIA_EJECT &&
+                        (vol?.mount() == Mount.EJECTING || vol?.mount() == Mount.MOUNTED) -> Notice.EJECT
                     intent.action == Intent.ACTION_MEDIA_UNMOUNTED && vol?.mount() == Mount.UNMOUNTED -> Notice.COMPLETE
                     // After a verified unmount the storage driver may leave the USB interface.
                     // Only a matching, clean removal can be considered after the app owns it.

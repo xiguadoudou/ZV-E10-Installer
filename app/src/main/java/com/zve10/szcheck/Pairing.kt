@@ -121,9 +121,9 @@ object Pairing {
         return localGone(expected,volumes)
     }
 
-    // sm list-volumes all also includes internal/emulated volumes. Ignore only known
-    // non-public records. Never pick the first public row or write raw output to logs.
-    private val internalId=Regex("""(?:private|emulated)(?::[0-9]+[:,][0-9]+)?(?:;[0-9]+)?|emulated:[0-9]+""")
+    // sm list-volumes all also includes internal/emulated/stub volumes (work profiles, dual apps,
+    // Android 14+ private spaces, Samsung Secure Folder). Ignore only known non-public records.
+    private val internalId=Regex("""(?:private|emulated|stub|asec|obb)(?:[:;,_-][A-Za-z0-9:,;_-]{1,48})?""")
     internal fun publicRows(raw:String):String? {
         val all=rows(raw)
         if(all.isEmpty()) return null

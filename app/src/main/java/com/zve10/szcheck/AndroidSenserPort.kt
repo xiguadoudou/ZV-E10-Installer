@@ -105,10 +105,10 @@ internal class AndroidSenserPort(
 
     override fun supported() = app.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
 
-    override fun allCount() = usb.deviceList.size
+    override fun allCount() = usb.deviceList.values.count { !isHarmlessUsbInfra(it) }
 
     private fun current(): UsbDevice? {
-        val all = usb.deviceList.values
+        val all = usb.deviceList.values.filterNot(::isHarmlessUsbInfra)
         if (all.isEmpty()) return null
         val d = all.singleOrNull() ?: throw LinkError("发现多个 USB 设备，未确认目标")
         if (d.vendorId != SONY || d.productId !in setOf(MSC, SERVICE)) {
