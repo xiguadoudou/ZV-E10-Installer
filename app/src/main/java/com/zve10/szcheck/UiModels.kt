@@ -43,7 +43,8 @@ data class FailureAdvice(
     val showSwitchToRoot: Boolean = false,
     val showSwitchToShizuku: Boolean = false,
     val showInspect: Boolean = false,
-    val showRestoreUsb: Boolean = false
+    val showRestoreUsb: Boolean = false,
+    val showOpenReleases: Boolean = false
 )
 
 data class CheckUi(
@@ -56,6 +57,7 @@ data class CheckUi(
     val downloadMode: DownloadMode = DownloadMode.AUTO,
     val customMirror: String = "",
     val env: EnvStatus = EnvStatus(),
+    val appUpdate: AppUpdateInfo? = null,
     val camera: CameraInfo? = null,
     val phonePlugin: String? = null,
     val storageLine: String? = null,

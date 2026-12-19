@@ -30,7 +30,8 @@ internal suspend fun downloadPhonePlugin(
             val client = PluginClient(
                 cache = PluginCache(File(directory, "plugins")),
                 mirrors = mirrors,
-                mirrorFirst = mode == DownloadMode.MIRROR_FIRST
+                mirrorFirst = mode == DownloadMode.MIRROR_FIRST,
+                enforceCompatibility = true
             )
             suspendCancellableCoroutine { pending ->
                 pending.invokeOnCancellation { client.cancel() }

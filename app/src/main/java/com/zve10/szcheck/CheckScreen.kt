@@ -42,6 +42,7 @@ fun CheckScreen(
     onCustomMirrorChange: (String) -> Unit,
     onRefreshEnv: () -> Unit,
     onOpenShizuku: () -> Unit,
+    onOpenUrl: (String) -> Unit,
     onInstall: () -> Unit,
     onInspect: () -> Unit,
     onRollback: () -> Unit,
@@ -97,6 +98,7 @@ fun CheckScreen(
                             onCustomMirrorChange = onCustomMirrorChange,
                             onRefreshEnv = onRefreshEnv,
                             onOpenShizuku = onOpenShizuku,
+                            onOpenUrl = onOpenUrl,
                             onRestoreUsb = onRestoreUsb,
                             onClearPending = onClearPending,
                             onRollback = onRollback
@@ -105,6 +107,7 @@ fun CheckScreen(
                         SessionContent(
                             state = state,
                             onOpenShizuku = onOpenShizuku,
+                            onOpenReleases = { onOpenUrl(state.appUpdate?.url ?: PluginCompatibility.RELEASES_PAGE) },
                             onSwitchModeAndHome = { m ->
                                 onSelectMode(m)
                                 onHome()
@@ -173,11 +176,23 @@ private fun HomeContent(
     onCustomMirrorChange: (String) -> Unit,
     onRefreshEnv: () -> Unit,
     onOpenShizuku: () -> Unit,
+    onOpenUrl: (String) -> Unit,
     onRestoreUsb: () -> Unit,
     onClearPending: () -> Unit,
     onRollback: () -> Unit
 ) {
     val env = state.env
+    state.appUpdate?.let { upd ->
+        AlertCard(
+            bg = palette.primaryContainer, fg = palette.onPrimaryContainer,
+            title = "发现新版安装器 ${upd.tag}（当前 v${BuildConfig.VERSION_NAME}）",
+            body = "建议先更新安装器，以确保与上游新版插件路径和写入流程同步。"
+        ) {
+            Button(onClick = { onOpenUrl(upd.url) }) {
+                Text("前往 GitHub 下载新版")
+            }
+        }
+    }
     if (state.restoreNeeded) {
         AlertCard(
             bg = Color(0xFFFFD8D6), fg = Color(0xFF6E1111),
@@ -225,14 +240,13 @@ private fun HomeContent(
     val shizukuSelected = state.mode == InstallMode.SHIZUKU
     ModeCard(
         selected = shizukuSelected,
-        title = "方式一：Shizuku 免 Root 模式",
-        tag = "推荐 · 优先",
+        title = "方式一：Shizuku 免 Root",
+        tag = "推荐 · 已实测",
         statusText = env.shizuku.label,
         statusOk = env.shizuku.ready,
         bullets = listOf(
-            "无需 Root，通过无线调试启动 Shizuku 自动安全弹出 SD 卡",
-            "纯 Kotlin 引擎（约 7 MB 核心），已在 Android 17 + ZV-E10 2.03 实测通过",
-            "相机内需保留一张 SD 卡；切换前后会弹出 2 次 Android USB 授权"
+            "无需 Root，无线调试启动 Shizuku 自动安全弹出 SD 卡",
+            "需保留 SD 卡；过程会弹 2 次系统 USB 授权，32/64 位通用"
         ),
         onClick = { onSelectMode(InstallMode.SHIZUKU) },
         extra = if (!env.shizuku.ready && env.cameraPid != SERVICE) {
@@ -262,43 +276,40 @@ private fun HomeContent(
         statusText = rootStatus,
         statusOk = env.suFound && env.isArm64,
         bullets = listOf(
-            "需已 Root（Magisk / KernelSU / APatch）且仅支持 arm64-v8a 手机",
-            "保留 1.3.3 原版 libusb 引擎：临时写入 usb_storage 忽略规则，不挂载 SD 卡",
-            "不弹出 Android USB 授权，适合无 Shizuku 或不插卡场景；结束后自动恢复设置"
+            "需已 Root 且为 arm64 手机，无需 Shizuku，不弹 USB 授权",
+            "临时屏蔽系统挂载磁盘，结束后自动恢复原设置"
         ),
         onClick = { onSelectMode(InstallMode.ROOT) }
     )
 
     // Mode-specific prep guide
     Surface(shape = cardShape, color = Color.White) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                if (state.mode == InstallMode.SHIZUKU) "Shizuku 模式 · 操作步骤" else "Root 模式 · 操作步骤",
+                if (state.mode == InstallMode.SHIZUKU) "Shizuku 模式 · 快速步骤" else "Root 模式 · 快速步骤",
                 fontSize = 15.sp, fontWeight = FontWeight.Bold
             )
             val steps = if (state.mode == InstallMode.SHIZUKU) listOf(
-                "先在「开发者选项」开启无线调试，并在 Shizuku 中点击启动。",
-                "相机保留 SD 卡、电量充足、备份设置；USB 连接设为「大容量存储」并开机，暂不插线。",
-                "点底部「安装 / 升级最新插件」，先自动校验 Shizuku 权限，再核对 GitHub 最新版并缓存。",
-                "看到「现在可以连接相机」再插 OTG 线；按提示分别允许 0d95 与 0336 两次 USB 授权。",
-                "核对固件与版本，勾选风险后点「已备份，开始安装」；完成后安全弹出存储并冷启动相机。"
+                "无线调试启动 Shizuku；相机插卡开机、USB 选「大容量存储」，暂不插线。",
+                "点下方开始，先检权限并核对最新插件，看到提示再插 OTG 线。",
+                "依次允许 0d95 与 0336 两次 USB 授权，核对版本后确认写入。",
+                "完成后安全弹出存储，关机取电池 ≥ 5 秒冷启动，开机按 C1。"
             ) else listOf(
-                "确认已 Root（arm64），开启手机 OTG，关闭相册与文件管理器。",
-                "相机电量充足、备份设置；USB 连接设为「大容量存储」并开机，暂不插线。",
-                "点底部「安装 / 升级最新插件」，先允许 Root 授权，再自动下载最新版并核对内置 USB 工具。",
-                "看到「现在可以连接相机」再插 OTG 线（无需手动弹出磁盘或中途拔插）。",
-                "核对固件与版本，勾选风险后点「已备份，开始安装」；完成后冷启动相机并按 C1。"
+                "开启 OTG、关闭相册/文件管理器；相机开机设为「大容量存储」，暂不插线。",
+                "点下方开始并允许 Root，看到提示再插 OTG 线（不挂载磁盘）。",
+                "核对固件与版本后确认写入，等待最终校验并恢复手机设置。",
+                "完成后安全断线，关机取电池 ≥ 5 秒冷启动，开机按 C1。"
             )
             steps.forEachIndexed { idx, s ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${idx + 1}.", color = palette.primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text(s, color = palette.onSurfaceVariant, fontSize = 14.sp, lineHeight = 20.sp)
+                    Text("${idx + 1}.", color = palette.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(s, color = palette.onSurfaceVariant, fontSize = 13.sp, lineHeight = 19.sp)
                 }
             }
             HorizontalDivider(Modifier.padding(top = 4.dp))
             Text(
-                "仅支持第一代 Sony ZV-E10，固件 2.02 / 2.03。本应用内置 Sony-PMCA-RE（MIT）认证，插件按需从 GitHub Releases 下载并校验 SHA-256。",
-                fontSize = 12.sp, lineHeight = 18.sp, color = palette.onSurfaceVariant
+                "仅支持初代 Sony ZV-E10（固件 2.02 / 2.03），当前安装器已核对兼容插件 ${PluginCompatibility.SUPPORTED_RANGE_LABEL}。",
+                fontSize = 12.sp, lineHeight = 17.sp, color = palette.onSurfaceVariant
             )
         }
     }
@@ -336,11 +347,10 @@ private fun SafetyAndRecoveryCard(enabled: Boolean, onRollback: () -> Unit) {
             if (expanded) {
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 val items = listOf(
-                    "SD 卡零电脑彻底卸载" to "在 SD 卡根目录新建空文件 ZVP_UNINSTALL（不带后缀）并插卡开机一次，插件会自动回滚 NVRAM Backup、删配置与 .so 并恢复 dmode=3。",
-                    "SD 卡临时禁用开关" to "在 SD 卡根目录新建空文件 ZVP_OFF，开机时插件会自动拦截启动；删掉该文件即恢复。",
-                    "机内安全复位" to "相机菜单「系统 → 安全复位」连续点两次，可重置全部运行开关与 NVRAM Backup 键值（保留插件本体）。",
-                    "开机看门狗自熔断" to "内置 zvp_boot_guard，连续 2 次异常会自动还原 dmode=3 并清空 preload；且始终可用索尼官方固件升级器重刷原厂固件。",
-                    "本应用硬性红线" to "严禁写入 /etc/ld.so.preload 或盲改 /setting/kemco.txt；强制校验原厂基线字节（libNetService / CautionConfig）与 ARMv7 软浮点 / GLIBC <= 2.11.2 ABI；所有写入必须经前置体检与人工确认。"
+                    "SD 卡彻底卸载" to "根目录建空文件 ZVP_UNINSTALL 插卡开机一次，自动清理配置、.so 并恢复原厂。",
+                    "SD 卡临时禁用" to "根目录建空文件 ZVP_OFF 即可跳过插件启动，删掉即恢复。",
+                    "机内安全复位" to "相机菜单「系统 → 安全复位」连点两次可重置运行开关与 NVRAM。",
+                    "自动防变砖保护" to "连续 2 次异常自动熔断恢复 mode 3；本软件绝不写 /etc/ld.so.preload 或盲改 kemco.txt。"
                 )
                 items.forEach { (k, v) ->
                     Column(Modifier.padding(vertical = 3.dp)) {
@@ -543,6 +553,7 @@ private fun AlertCard(
 private fun SessionContent(
     state: CheckUi,
     onOpenShizuku: () -> Unit,
+    onOpenReleases: () -> Unit,
     onSwitchModeAndHome: (InstallMode) -> Unit,
     onInspect: () -> Unit,
     onRestoreUsb: () -> Unit
@@ -555,6 +566,7 @@ private fun SessionContent(
         state.phase == Phase.STOPPED && state.advice != null -> FailureAdviceCard(
             advice = state.advice,
             onOpenShizuku = onOpenShizuku,
+            onOpenReleases = onOpenReleases,
             onSwitchToRoot = { onSwitchModeAndHome(InstallMode.ROOT) },
             onSwitchToShizuku = { onSwitchModeAndHome(InstallMode.SHIZUKU) },
             onInspect = onInspect,
@@ -640,23 +652,17 @@ private fun ConfirmCard(state: CheckUi) {
             Text("启动设置：dmode=${ps.dmode} · warm.mode=${ps.warmMode} · 加载配置${ps.preloadState}", fontSize = 13.sp, color = palette.onSurfaceVariant)
             ps.anchorOk?.let { ok ->
                 Text(
-                    "原厂基线字节：${if (ok) "校验通过" else "异常"}（${ps.anchorDetail.orEmpty()}）",
+                    "原厂固件基线：${if (ok) "校验通过" else "异常（${ps.anchorDetail.orEmpty()}）"}",
                     fontSize = 12.sp,
                     color = if (ok) Color(0xFF0B5D3B) else Color(0xFF8C1D18),
                     fontWeight = FontWeight.SemiBold
                 )
             }
-            if (ps.ssbootState != null || ps.cmdlineWarm != null) {
-                Text(
-                    "运行期快照：ssboot=${ps.ssbootState ?: "未知"} · cmdline.warm=${ps.cmdlineWarm ?: "未知"}",
-                    fontSize = 12.sp, color = palette.onSurfaceVariant
-                )
-            }
             ps.bootGuard?.let { bg ->
                 val bgText = when {
-                    !bg.present -> "看门狗（boot_guard）：健康 / 无异常记录"
-                    bg.tripped -> "⚠️ 看门狗已熔断（trip=${bg.tripCount}, fail=${bg.failCount}）"
-                    else -> "看门狗（boot_guard）：fail=${bg.failCount}, trip=${bg.tripCount}"
+                    !bg.present -> "看门狗状态：正常"
+                    bg.tripped -> "⚠️ 看门狗曾熔断（trip=${bg.tripCount}，本次将自动清零）"
+                    else -> "看门狗状态：正常（fail=${bg.failCount}）"
                 }
                 Text(bgText, fontSize = 12.sp, color = if (bg.tripped) Color(0xFF8C1D18) else palette.onSurfaceVariant, fontWeight = if (bg.tripped) FontWeight.Bold else FontWeight.Normal)
             }
@@ -714,15 +720,12 @@ private fun SuccessCard(state: CheckUi) {
                 Text("dmode=${ps.dmode} · warm.mode=${ps.warmMode} · 加载配置${ps.preloadState}", fontSize = 13.sp, color = palette.onSurfaceVariant)
                 ps.anchorOk?.let { ok ->
                     Text(
-                        "原厂基线字节：${if (ok) "通过" else "不符"}（${ps.anchorDetail.orEmpty()}）",
+                        "原厂固件基线：${if (ok) "校验通过" else "异常（${ps.anchorDetail.orEmpty()}）"}",
                         fontSize = 12.sp, color = if (ok) Color(0xFF0B5D3B) else Color(0xFF8C1D18), fontWeight = FontWeight.SemiBold
                     )
                 }
-                if (ps.ssbootState != null || ps.cmdlineWarm != null) {
-                    Text("WBI 快照：ssboot=${ps.ssbootState ?: "未知"} · cmdline.warm=${ps.cmdlineWarm ?: "未知"}", fontSize = 12.sp, color = palette.onSurfaceVariant)
-                }
                 ps.bootGuard?.let { bg ->
-                    val txt = if (!bg.present) "看门狗：健康 / 无记录" else "看门狗：fail=${bg.failCount} · trip=${bg.tripCount}"
+                    val txt = if (!bg.present) "看门狗状态：正常" else if (bg.tripped) "⚠️ 看门狗曾熔断（trip=${bg.tripCount}）" else "看门狗状态：正常（fail=${bg.failCount}）"
                     Text(txt, fontSize = 12.sp, color = if (bg.tripped) Color(0xFF8C1D18) else palette.onSurfaceVariant)
                 }
                 if (ps.sha256.isNotBlank()) {
@@ -759,6 +762,7 @@ private fun SuccessCard(state: CheckUi) {
 private fun FailureAdviceCard(
     advice: FailureAdvice,
     onOpenShizuku: () -> Unit,
+    onOpenReleases: () -> Unit,
     onSwitchToRoot: () -> Unit,
     onSwitchToShizuku: () -> Unit,
     onInspect: () -> Unit,
@@ -772,6 +776,11 @@ private fun FailureAdviceCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${i + 1}.", fontWeight = FontWeight.Bold, color = Color(0xFF7A271A), fontSize = 14.sp)
                     Text(s, fontSize = 14.sp, lineHeight = 20.sp, color = palette.onSurfaceVariant)
+                }
+            }
+            if (advice.showOpenReleases) {
+                Button(onClick = onOpenReleases, modifier = Modifier.fillMaxWidth()) {
+                    Text("前往 GitHub 下载新版安装器")
                 }
             }
             if (advice.showRestoreUsb) {

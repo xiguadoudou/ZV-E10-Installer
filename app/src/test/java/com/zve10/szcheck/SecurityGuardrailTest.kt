@@ -134,6 +134,38 @@ class SecurityGuardrailTest {
         assertTrue(abi.headline.contains("ABI"))
 
         val warm = FailureGuide.build(InstallMode.SHIZUKU, Phase.INST_PRECHECK, "启动设置不符合要求（warm.mode=2）", "", false, false, false)
-        assertTrue(warm.steps.any { "--enable-coldboot" in it })
+        assertTrue(warm.steps.any { "冷启动" in it })
+
+        val compat = FailureGuide.build(
+            InstallMode.SHIZUKU, Phase.INST_PLUGIN,
+            "插件检查版本失败", "插件 v2.0.0 超出本安装器已核对的兼容范围（v1.x）",
+            false, false, false
+        )
+        assertTrue(compat.showOpenReleases)
+    }
+
+    @Test
+    fun pluginCompatibilityAndInstallerSelfUpdate() {
+        assertTrue(PluginCompatibility.isSupportedPluginTag("v1.0.0"))
+        assertTrue(PluginCompatibility.isSupportedPluginTag("v1.0.9"))
+        assertTrue(PluginCompatibility.isSupportedPluginTag("v1.1.0"))
+        assertTrue(PluginCompatibility.isSupportedPluginTag("1.9.12"))
+        assertFalse(PluginCompatibility.isSupportedPluginTag("v2.0.0"))
+        assertFalse(PluginCompatibility.isSupportedPluginTag("v0.9.9"))
+        assertFalse(PluginCompatibility.isSupportedPluginTag("bad"))
+
+        assertTrue(PluginCompatibility.isNewerVersion("v1.0.5", "1.0.4"))
+        assertTrue(PluginCompatibility.isNewerVersion("v1.1.0", "1.0.9"))
+        assertTrue(PluginCompatibility.isNewerVersion("v2.0.0", "1.9.9"))
+        assertFalse(PluginCompatibility.isNewerVersion("v1.0.4", "1.0.4"))
+        assertFalse(PluginCompatibility.isNewerVersion("v1.0.3", "1.0.4"))
+
+        val json = """{"tag_name":"v1.0.5","draft":false,"prerelease":false,"html_url":"https://github.com/xiguadoudou/ZV-E10-Installer/releases/tag/v1.0.5"}"""
+        val upd = PluginCompatibility.parseInstallerRelease(json, "1.0.4")
+        assertEquals("v1.0.5", upd?.tag)
+        assertEquals(null, PluginCompatibility.parseInstallerRelease(json, "1.0.5"))
+
+        val evil = """{"tag_name":"v9.9.9","draft":false,"prerelease":false,"html_url":"https://evil.example/tag/v9.9.9"}"""
+        assertEquals(null, PluginCompatibility.parseInstallerRelease(evil, "1.0.4"))
     }
 }

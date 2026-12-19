@@ -100,12 +100,22 @@ internal object FailureGuide {
                 showSwitchToShizuku = true
             )
 
+            // Plugin version compatibility guardrail (must come before generic INST_PLUGIN error)
+            "兼容范围" in text -> FailureAdvice(
+                headline = "插件版本超出当前安装器支持范围",
+                steps = listOf(
+                    "上游新版插件可能修改了安装路径或写入步骤，为防误刷已自动拦截。",
+                    "请点下方按钮前往 GitHub 下载最新版安装器后再试。"
+                ),
+                showOpenReleases = true
+            )
+
             // ELF / ABI check (must come before generic INST_PLUGIN download failure)
             "elf/abi" in text -> FailureAdvice(
-                headline = "下载的插件未通过 ARMv7 软浮点 / GLIBC ABI 校验",
+                headline = "插件未通过 ARMv7 / GLIBC ABI 校验",
                 steps = listOf(
-                    "目标机仅支持 ARM32 EABI5 软浮点且依赖 <= GLIBC 2.11.2 的动态库，本次已拦截该文件。",
-                    "请检查是否误用了不兼容构建，或稍后重试下载官方 GitHub Releases 正式版。"
+                    "目标机仅支持 ARM32 软浮点（<= GLIBC 2.11.2），本次已拦截不兼容文件。",
+                    "请稍后重试下载官方正式版，勿使用来源不明的 .so 文件。"
                 )
             )
 
@@ -113,9 +123,8 @@ internal object FailureGuide {
             phase == Phase.INST_PLUGIN || "github" in text || "下载" in text || "校验下载" in text || "版本失败" in text || "镜像" in text -> FailureAdvice(
                 headline = "插件检查或下载失败（未接触相机）",
                 steps = listOf(
-                    "返回首页，展开「插件下载源」，切换为「镜像优先」或填入一个可用的 https:// 自定义镜像前缀（如 https://ghfast.top/）。",
-                    "注意：版本清单与 SHA-256 仍从 GitHub 官方 API 获取，请确认手机网络正常且系统时间准确。",
-                    "本阶段不会操作相机，无需插拔数据线；请勿手动替换为来源不明的 .so 文件。"
+                    "返回首页展开「插件下载源」，切为「镜像优先」或填一个 https:// 镜像前缀后重试。",
+                    "确认手机网络与系统时间正常；此阶段未操作相机，无需插拔线。"
                 )
             )
 
@@ -227,11 +236,10 @@ internal object FailureGuide {
                 )
             )
             "warm.mode" in text || "启动设置" in text -> FailureAdvice(
-                headline = "相机当前为出厂暖启动（warm.mode=2），未修改 kemco.txt",
+                headline = "相机当前为出厂暖启动（warm.mode=2）",
                 steps = listOf(
-                    "依据 ZVE10-Plugin 安全红线，本应用严禁擅自改写 /setting/kemco.txt；仅在 warm.mode=0 时允许写入。",
-                    "2.02/2.03 零售机出厂默认为 warm.mode=2（WBI 暖启动快照会绕过插件加载）。",
-                    "请先在电脑端按上游 SKILL.md 运行 `probe_zve10_runtime.py --enable-coldboot`（会自动备份原厂 kemco.txt.orig 并单字节切换），再回到手机端升级插件。"
+                    "本安装器仅在冷启动模式（warm.mode=0）下写入，未改动任何机身设置。",
+                    "2.02/2.03 新机默认暖启动会绕过插件加载，请先按上游说明完成冷启动切换后再使用手机端升级。"
                 )
             )
             "校验工具" in text || "比对工具" in text -> FailureAdvice(

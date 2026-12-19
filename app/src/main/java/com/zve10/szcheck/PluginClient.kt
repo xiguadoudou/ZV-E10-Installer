@@ -154,7 +154,8 @@ class PluginClient(
     private val backoff: () -> Unit = { Thread.sleep(350) },
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val mirrors: List<String> = emptyList(),
-    private val mirrorFirst: Boolean = false
+    private val mirrorFirst: Boolean = false,
+    private val enforceCompatibility: Boolean = false
 ) {
     @Volatile private var cancelled = false
     @Volatile private var current: HttpsURLConnection? = null
@@ -269,6 +270,9 @@ class PluginClient(
             throw problem
         } catch (_: Exception) {
             throw ReleaseProblem("GitHub 版本信息不完整，请检查网络或稍后重试")
+        }
+        if (enforceCompatibility) {
+            PluginCompatibility.requireSupportedPlugin(release.tag)
         }
         checkActive()
         report(Transfer("正在核对本地插件与 ${release.tag} 的 SHA-256", step = PluginStep.LOCAL))

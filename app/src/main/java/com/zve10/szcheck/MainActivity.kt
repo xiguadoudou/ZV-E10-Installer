@@ -4,8 +4,10 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -40,6 +42,7 @@ class MainActivity : ComponentActivity() {
                 onCustomMirrorChange = model::setCustomMirror,
                 onRefreshEnv = model::refreshEnv,
                 onOpenShizuku = ::openShizuku,
+                onOpenUrl = ::openUrl,
                 onInstall = { model.start(RunAction.INSTALL) },
                 onInspect = { model.start(RunAction.INSPECT) },
                 onRollback = { model.start(RunAction.DISABLE_PRELOAD) },
@@ -68,6 +71,14 @@ class MainActivity : ComponentActivity() {
             startActivity(requireNotNull(intent))
         }.onFailure {
             Toast.makeText(this, "未找到 Shizuku，请先安装并启动。", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openUrl(url: String) {
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure {
+            Toast.makeText(this, "无法打开浏览器，请手动访问 GitHub Releases。", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -105,9 +116,24 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
     private var activeRoot: RootRun? = null
     private var observer = ResultObserver()
     @Volatile private var inFront = false
+    @Volatile private var updateChecked = false
 
     init {
         refreshEnv()
+        checkAppUpdateOnce()
+    }
+
+    private fun checkAppUpdateOnce() {
+        if (updateChecked) return
+        updateChecked = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val found = PluginCompatibility.checkInstallerUpdate()
+            if (found != null) {
+                synchronized(lock) {
+                    ui.value = ui.value.copy(appUpdate = found)
+                }
+            }
+        }
     }
 
     fun visibility(visible: Boolean) {
@@ -308,6 +334,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                 downloadMode = ui.value.downloadMode,
                 customMirror = ui.value.customMirror,
                 env = ui.value.env,
+                appUpdate = ui.value.appUpdate,
                 pendingReview = prefs.getBoolean("pending_review", false),
                 restoreNeeded = prefs.getBoolean("restore_needed", false)
             )
