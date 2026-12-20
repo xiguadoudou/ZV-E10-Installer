@@ -572,6 +572,25 @@ internal object PluginInstaller {
         }
     }
 
+    /**
+     * Requests the kernel to drop the stored WBI warm-boot snapshot on the next normal shutdown
+     * (`echo 1 > /sys/power/image_drop; sync`). Strictly write-only sysfs request; never touches flash directly.
+     */
+    fun dropWbiSnapshot(cam: CamSession, check: () -> Unit, log: (String) -> Unit): Boolean {
+        requireMount(cam)
+        check()
+        val tok = token()
+        val cmd = "if [ -e /sys/power/image_drop ]; then echo 1 > /sys/power/image_drop && sync && echo $tok/drop=1; else echo $tok/drop=0; fi"
+        val (rc, out) = cam.sh(cmd, timeoutMs = 30000L)
+        val ok = rc == 0 && "$tok/drop=1" in out
+        if (ok) {
+            log("已发送 WBI 快照清除请求（/sys/power/image_drop）并同步")
+        } else {
+            log("提示：机内未确认 /sys/power/image_drop（rc=$rc），请尝试正常关机后拔电池冷启")
+        }
+        return ok
+    }
+
     fun install(
         cam: CamSession,
         blob: ByteArray,
@@ -582,6 +601,7 @@ internal object PluginInstaller {
         log: (String) -> Unit,
         manifest: InstallManifest = InstallManifest.DEFAULT,
         currentWarmMode: String = "0",
+        ssbootState: String? = null,
         backupDir: java.io.File? = null
     ) {
         if (blob.isEmpty() || sha256Hex(blob) != expectedSha) {
@@ -633,6 +653,9 @@ internal object PluginInstaller {
         commitSteps.add(Triple("installed", "应用加载配置", "change_mode.sh p ${manifest.preloadValue}"))
         runSteps(cam, commitSteps, timeoutMs = 95000L, log = log)
         log("目标文件与加载配置已写入")
+        if (currentWarmMode == "2" || ssbootState == "snapshot") {
+            dropWbiSnapshot(cam, check, log)
+        }
         check()
         onStage(Phase.INST_VERIFY, "正在最终校验目标文件与启动配置", "请保持接线，即将完成。")
         verifyFile(cam, manifest, method, manifest.targetPath, expectedSha, blob.size, final = true)

@@ -71,6 +71,7 @@ data class CheckUi(
     val inspectOnly: Boolean = false,
     val rollbackOnly: Boolean = false,
     val restoreWarmBootOnly: Boolean = false,
+    val dropSnapshotOnly: Boolean = false,
     val pluginState: CameraPluginState? = null,
     val preInstallLabel: String? = null,
     val pluginLabel: String? = null,

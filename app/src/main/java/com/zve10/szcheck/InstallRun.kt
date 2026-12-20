@@ -24,7 +24,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  *     Install mode: run preflight, enter INST_READY and wait up to 10 minutes for the user
  *     to confirm the one-time nonce token, then write + verify with retries disabled.
  */
-enum class RunAction { INSTALL, INSPECT, DISABLE_PRELOAD, RESTORE_WARMBOOT }
+enum class RunAction { INSTALL, INSPECT, DISABLE_PRELOAD, RESTORE_WARMBOOT, DROP_WBI_SNAPSHOT }
 
 internal class InstallRun(
     private val action: RunAction,
@@ -49,6 +49,7 @@ internal class InstallRun(
     private val inspectOnly get() = action == RunAction.INSPECT
     private val rollbackOnly get() = action == RunAction.DISABLE_PRELOAD
     private val restoreWarmBootOnly get() = action == RunAction.RESTORE_WARMBOOT
+    private val dropSnapshotOnly get() = action == RunAction.DROP_WBI_SNAPSHOT
     private val start = clock()
     private val rng = SecureRandom()
     private var ui = CheckUi(
@@ -57,6 +58,7 @@ internal class InstallRun(
         inspectOnly = inspectOnly,
         rollbackOnly = rollbackOnly,
         restoreWarmBootOnly = restoreWarmBootOnly,
+        dropSnapshotOnly = dropSnapshotOnly,
         phase = Phase.SHIZUKU,
         title = "正在检查 Shizuku 权限",
         detail = ""
@@ -613,7 +615,23 @@ internal class InstallRun(
                         if (!handle.descriptorOk()) throw LinkError("原 0336 连接描述符变化")
                     }
 
-                    if (restoreWarmBootOnly) {
+                    if (dropSnapshotOnly) {
+                        show(Phase.INST_PRECHECK, "正在检查 WBI 快照状态并发送清除请求", "仅通知内核丢弃旧暖启动快照，不修改插件文件或 kemco.txt。")
+                        val state = PluginInstaller.inspectState(cam, checkLink, ::log, manifest)
+                        val label = catalog.describe(state, null)
+                        ui = ui.copy(camera = CameraInfo("ZV-E10", state.firmware), pluginState = state, pluginLabel = label)
+                        val dropped = PluginInstaller.dropWbiSnapshot(cam, checkLink, ::log)
+                        show(
+                            Phase.PASSED,
+                            if (dropped) "已清除 WBI 暖启动快照" else "已尝试清除 WBI 快照",
+                            "请严格按以下顺序完成真冷启动（缺一步都会重新恢复旧快照）：\n" +
+                                "1. 若手机重新挂载了存储，请先在手机安全弹出，暂时保持插线或先拔线前务必正常关机；\n" +
+                                "2. 拨相机物理电源开关「正常关机」，等红灯完全熄灭后再多等 15 秒（切勿开机直接拔电池）；\n" +
+                                "3. 拔掉数据线，取出相机电池等至少 10 秒；\n" +
+                                "4. 装回电池并「插回 SD 卡」（拔卡会触发自动停用），正常开机后在拍摄界面按 C1 查看插件菜单。"
+                        )
+                        onFinish(false, null)
+                    } else if (restoreWarmBootOnly) {
                         show(Phase.INST_PRECHECK, "正在读取当前启动配置（warm.mode）", "确认后再恢复原厂暖启动 warm.mode=2。")
                         val state = PluginInstaller.inspectState(cam, checkLink, ::log, manifest)
                         val label = catalog.describe(state, null)
@@ -709,6 +727,7 @@ internal class InstallRun(
                             }
                             writing = true
                             cam.writing = true
+                            val hadSnapshot = preflight.state.warmMode == "2" || preflight.state.ssbootState == "snapshot"
                             PluginInstaller.install(
                                 cam = cam,
                                 blob = dl.bytes,
@@ -719,6 +738,7 @@ internal class InstallRun(
                                 log = ::log,
                                 manifest = manifest,
                                 currentWarmMode = preflight.state.warmMode,
+                                ssbootState = preflight.state.ssbootState,
                                 backupDir = backupDir
                             )
                             ui = ui.copy(
@@ -732,11 +752,21 @@ internal class InstallRun(
                                     preloadState = "匹配"
                                 )
                             )
+                            val postSteps = if (hadSnapshot) {
+                                "已写入 ${dl.release.label} 并已发送 WBI 快照清除（image_drop）。\n" +
+                                    "请严格按顺序退出暖启动快照：\n" +
+                                    "1. 若手机挂载了存储请先安全弹出；\n" +
+                                    "2. 先拨相机物理电源开关「正常关机」，等存取灯熄灭后再多等 15 秒（切勿开机直接抠电池）；\n" +
+                                    "3. 拔线并取出电池 ≥ 10 秒；\n" +
+                                    "4. 装回电池并「插回 SD 卡」开机，在拍摄界面按 C1 查看菜单。"
+                            } else {
+                                "已写入 ${dl.release.label} 并通过最终校验。\n" +
+                                    "若手机重新挂载了相机存储，请先在手机安全弹出；等存取灯熄灭后正常关机、拔线并取出电池 ≥ 10 秒完成冷启动；插回 SD 卡开机后在拍摄界面按 C1 查看菜单。"
+                            }
                             show(
                                 Phase.PASSED,
                                 "安装校验通过 · ${dl.release.tag}",
-                                "已写入 ${dl.release.label} 并通过最终校验。\n" +
-                                    "若手机重新挂载了相机存储，请先在手机安全弹出；等存取灯熄灭后断开连接，相机关机并取出电池至少 5 秒完成冷启动；开机后在拍摄界面按 C1 查看菜单。"
+                                postSteps
                             )
                             onFinish(false, dl.release)
                         }

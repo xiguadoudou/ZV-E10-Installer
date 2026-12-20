@@ -82,6 +82,10 @@ class MainActivity : ComponentActivity() {
                     model.closeSdTools()
                     model.start(RunAction.RESTORE_WARMBOOT)
                 },
+                onDropWbiSnapshot = {
+                    model.closeSdTools()
+                    model.start(RunAction.DROP_WBI_SNAPSHOT)
+                },
                 onOpenSdTools = model::openSdTools,
                 onCloseSdTools = model::closeSdTools,
                 onPickSdRoot = ::pickSdRoot,
@@ -611,6 +615,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
         val inspectOnly = action == RunAction.INSPECT
         val rollbackOnly = action == RunAction.DISABLE_PRELOAD
         val restoreWarmBootOnly = action == RunAction.RESTORE_WARMBOOT
+        val dropSnapshotOnly = action == RunAction.DROP_WBI_SNAPSHOT
         synchronized(lock) {
             if (!inFront || ui.value.running || job?.isCompleted == false) return
             if (ui.value.restoreNeeded) return
@@ -620,8 +625,8 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
             resultJob = null
             observer = ResultObserver()
             val app = getApplication<Application>()
-            // Stock rollback & warm-boot restore always use the Shizuku pure-Kotlin engine.
-            val mode = if (rollbackOnly || restoreWarmBootOnly) InstallMode.SHIZUKU else ui.value.mode
+            // Stock rollback, warm-boot restore & WBI drop use the Shizuku pure-Kotlin engine.
+            val mode = if (rollbackOnly || restoreWarmBootOnly || dropSnapshotOnly) InstallMode.SHIZUKU else ui.value.mode
             val edition = ui.value.pluginEdition
             val dlMode = ui.value.downloadMode
             val customMirror = ui.value.customMirror
@@ -631,6 +636,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                 RunAction.INSPECT -> "仅检查插件状态"
                 RunAction.DISABLE_PRELOAD -> "恢复原厂引导"
                 RunAction.RESTORE_WARMBOOT -> "恢复原厂暖启动"
+                RunAction.DROP_WBI_SNAPSHOT -> "清除 WBI 暖启动快照"
             }
             val engineLabel = if (mode == InstallMode.SHIZUKU) "Shizuku" else "Root-1.3.3"
             val prefix = "ZV-E10 插件安装器 ${BuildConfig.VERSION_NAME} · $engineLabel · $modeLabel · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}"
@@ -647,6 +653,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                 inspectOnly = inspectOnly,
                 rollbackOnly = rollbackOnly,
                 restoreWarmBootOnly = restoreWarmBootOnly,
+                dropSnapshotOnly = dropSnapshotOnly,
                 pendingReview = ui.value.pendingReview,
                 restoreNeeded = ui.value.restoreNeeded,
                 phase = if (mode == InstallMode.SHIZUKU) Phase.SHIZUKU else Phase.ROOT_AUTH,

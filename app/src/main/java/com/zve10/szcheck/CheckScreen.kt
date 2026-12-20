@@ -53,6 +53,7 @@ fun CheckScreen(
     onInspect: () -> Unit,
     onRollback: () -> Unit,
     onRestoreWarmBoot: () -> Unit = {},
+    onDropWbiSnapshot: () -> Unit = {},
     onOpenSdTools: () -> Unit = {},
     onCloseSdTools: () -> Unit = {},
     onPickSdRoot: () -> Unit = {},
@@ -116,7 +117,8 @@ fun CheckScreen(
                             onWriteSdUninstall = onWriteSdUninstall,
                             onDeleteSdFlags = onDeleteSdFlags,
                             onRollback = onRollback,
-                            onRestoreWarmBoot = onRestoreWarmBoot
+                            onRestoreWarmBoot = onRestoreWarmBoot,
+                            onDropWbiSnapshot = onDropWbiSnapshot
                         )
                     } else if (state.phase == Phase.IDLE) {
                         HomeContent(
@@ -160,6 +162,10 @@ fun CheckScreen(
                             onRestoreUsb = {
                                 onHome()
                                 onRestoreUsb()
+                            },
+                            onDropWbiSnapshot = {
+                                onHome()
+                                onDropWbiSnapshot()
                             }
                         )
                     }
@@ -198,6 +204,7 @@ private fun Header(state: CheckUi) {
                     state.phase == Phase.IDLE -> "插件安装器"
                     state.rollbackOnly -> "恢复原厂引导"
                     state.restoreWarmBootOnly -> "恢复原厂暖启动"
+                    state.dropSnapshotOnly -> "清除 WBI 快照"
                     state.inspectOnly -> "机内插件检查"
                     else -> "插件安装 · ${if (state.mode == InstallMode.SHIZUKU) "Shizuku" else "Root"}"
                 },
@@ -662,13 +669,27 @@ private fun SessionContent(
     onOpenReleases: () -> Unit,
     onSwitchModeAndHome: (InstallMode) -> Unit,
     onInspect: () -> Unit,
-    onRestoreUsb: () -> Unit
+    onRestoreUsb: () -> Unit,
+    onDropWbiSnapshot: () -> Unit = {}
 ) {
     StatusBanner(state)
 
     when {
         state.phase == Phase.INST_READY -> ConfirmCard(state)
-        state.phase == Phase.PASSED -> SuccessCard(state)
+        state.phase == Phase.PASSED -> {
+            SuccessCard(state)
+            if (state.inspectOnly && state.pluginState?.ssbootState == "snapshot") {
+                AlertCard(
+                    bg = Color(0xFFFFF3DC), fg = Color(0xFF613607),
+                    title = "相机仍停留在旧 WBI 暖启动快照中（插件未加载）",
+                    body = "仅拔电池无法清掉闪存里的旧快照。请点下方按钮发送 image_drop 清除快照，然后严格按顺序：先拨电源开关「正常关机」等灯灭后再多等 15 秒 → 拔线取出电池 ≥ 10 秒 → 装回电池并插回 SD 卡开机。"
+                ) {
+                    Button(onClick = onDropWbiSnapshot, modifier = Modifier.fillMaxWidth()) {
+                        Text("一键清除 WBI 暖启动快照（退出 snapshot）")
+                    }
+                }
+            }
+        }
         state.phase == Phase.STOPPED && state.advice != null -> FailureAdviceCard(
             advice = state.advice,
             onOpenShizuku = onOpenShizuku,
@@ -1109,7 +1130,8 @@ private fun SdToolsContent(
     onWriteSdUninstall: () -> Unit,
     onDeleteSdFlags: () -> Unit,
     onRollback: () -> Unit,
-    onRestoreWarmBoot: () -> Unit
+    onRestoreWarmBoot: () -> Unit,
+    onDropWbiSnapshot: () -> Unit
 ) {
     val sd = state.sdFlags
     val connected = sd.treeUri != null
@@ -1258,6 +1280,12 @@ private fun SdToolsContent(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("通过 USB 直连恢复原厂暖启动（warm.mode=2）")
+            }
+            OutlinedButton(
+                onClick = onDropWbiSnapshot,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("清除 WBI 暖启动快照（解决按 C1 无反应）")
             }
         }
     }

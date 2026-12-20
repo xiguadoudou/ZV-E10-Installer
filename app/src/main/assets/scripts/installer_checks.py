@@ -484,6 +484,9 @@ def install(cam, blob, expected, check, emit, method, warm_mode="0"):
         ("installed", "应用加载配置", f"change_mode.sh p {PRELOAD_VALUE}"),
     ]
     _steps(cam, commit, emit, 95.0)
+    if warm_mode == "2":
+        cam.sh("if [ -e /sys/power/image_drop ]; then echo 1 > /sys/power/image_drop && sync; fi", timeout=25.0)
+        emit("log", message="已发送 WBI 快照清除请求（/sys/power/image_drop）")
     emit("installed")
     check()
     emit("phase", stage="verify", message="核对目标文件、启动模式和加载配置")
