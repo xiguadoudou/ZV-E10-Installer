@@ -64,10 +64,134 @@ def precheck(cam):
     version = read_firmware(cam)
     rc, text = cam.sh("grep '^warm[.]mode=' /setting/kemco.txt 2>/dev/null", timeout=25.0)
     values = [s.strip() for s in text.splitlines() if s.strip()]
-    if rc != 0 or values != ["warm.mode=0"]:
+    if rc != 0 or len(values) != 1 or values[0] not in ("warm.mode=0", "warm.mode=2"):
         value = values[0][:35] if values else "无法读取"
-        raise RuntimeError(f"启动设置不符合要求（{value}），未修改相机启动设置")
-    return dict(version=version, label=SUPPORTED[version], warm_mode="0")
+        raise RuntimeError(f"启动设置不符合要求（{value}），仅支持原厂 warm.mode=0 或 warm.mode=2")
+    return dict(version=version, label=SUPPORTED[version], warm_mode=values[0][10:])
+
+
+def _parse_kemco_warm_mode(data):
+    if not data or len(data) > 65536:
+        raise RuntimeError(f"kemco.txt 长度异常（{len(data)} 字节）")
+    marker = b"warm.mode="
+    hits = []
+    pos = 0
+    while True:
+        idx = data.find(marker, pos)
+        if idx == -1:
+            break
+        hits.append(idx)
+        pos = idx + 1
+    if len(hits) != 1:
+        raise RuntimeError(f"kemco.txt 中预期恰好 1 处 warm.mode=，实际命中 {len(hits)} 处")
+    off = hits[0] + len(marker)
+    end = off
+    while end < len(data) and data[end:end + 1] not in (b"\r", b"\n", b"\x00"):
+        end += 1
+    raw_val = data[off:end]
+    if raw_val not in (b"0", b"2"):
+        raise RuntimeError(f"warm.mode 格式异常（实际={raw_val!r}）")
+    return raw_val.decode("ascii"), off
+
+
+def _patch_kemco_warm_mode(data, target_mode):
+    if target_mode not in ("0", "2"):
+        raise RuntimeError(f"不允许的 target warm.mode={target_mode!r}")
+    cur, off = _parse_kemco_warm_mode(data)
+    if cur == target_mode:
+        return data
+    out = bytearray(data)
+    out[off] = ord(target_mode)
+    patched = bytes(out)
+    if len(patched) != len(data) or sum(1 for a, b in zip(data, patched) if a != b) != 1:
+        raise RuntimeError("kemco.txt 1 字节安全修改校验失败")
+    if _parse_kemco_warm_mode(patched)[0] != target_mode:
+        raise RuntimeError("kemco.txt 二次解析校验失败")
+    return patched
+
+
+def switch_warm_mode(cam, target_mode, check, emit):
+    require_mount(cam)
+    check()
+    tmp_orig = "/tmp/jiritsu/_zvp_kemco_orig.txt"
+    tmp_new = "/tmp/jiritsu/_zvp_kemco_new.txt"
+    tmp_rb = "/tmp/jiritsu/_zvp_kemco_rb.txt"
+    staged = "/setting/.kemco_zvp_tmp"
+    remote = "/setting/kemco.txt"
+    rc, _ = cam.sh(f"cp {remote} {tmp_orig}", timeout=25.0)
+    if rc != 0:
+        raise RuntimeError(f"无法读取相机 {remote}（状态 {rc}）")
+    try:
+        r_rc, orig = cam.read(tmp_orig)
+    finally:
+        try:
+            cam.C().delete_file(tmp_orig)
+        except Exception:
+            pass
+    if r_rc != 1 or not orig:
+        raise RuntimeError("拉取 kemco.txt 失败")
+    orig_sha = digest(orig)
+    state_dir = os.environ.get("ZVP_PRIVATE_STATE", "")
+    if state_dir:
+        try:
+            bak_dir = os.path.join(state_dir, "kemco_backup")
+            os.makedirs(bak_dir, exist_ok=True)
+            bak_path = os.path.join(bak_dir, f"kemco_orig_{orig_sha[:12]}.txt")
+            if not os.path.exists(bak_path):
+                with open(bak_path, "wb") as bf:
+                    bf.write(orig)
+        except Exception:
+            pass
+    cur, _ = _parse_kemco_warm_mode(orig)
+    emit("log", message=f"已备份原厂 kemco.txt（{len(orig)} 字节 · SHA-256 {orig_sha[:12]}…）")
+    if cur == target_mode:
+        return
+    patched = _patch_kemco_warm_mode(orig, target_mode)
+    exp_sha = digest(patched)
+
+    def _atomic_write(blob, sha):
+        w_rc, _ = cam.write(tmp_new, blob)
+        if w_rc != 1:
+            raise RuntimeError(f"上传 kemco.txt 暂存失败（rc={w_rc}）")
+        rb_rc, rb = cam.read(tmp_new)
+        if rb_rc != 1 or digest(rb) != sha:
+            raise RuntimeError("kemco.txt 暂存回读 SHA-256 不一致，未替换原文件")
+        _steps(cam, [
+            ("kcopy", "写入 kemco 临时副本", f"cp {tmp_new} {staged}"),
+            ("kchmod", "设置 kemco 权限", f"chmod 0644 {staged}"),
+            ("kmv", "替换 /setting/kemco.txt", f"mv -f {staged} {remote}"),
+            ("ksync", "同步 kemco.txt", "sync"),
+        ], emit, 65.0)
+
+    try:
+        emit("log", message=f"正在精确修改 1 字节（warm.mode={cur} -> {target_mode} · SHA-256 {exp_sha[:12]}…）")
+        _atomic_write(patched, exp_sha)
+        check()
+        rc2, _ = cam.sh(f"cp {remote} {tmp_rb}", timeout=25.0)
+        if rc2 != 0:
+            raise RuntimeError(f"替换后无法回读 {remote}（状态 {rc2}）")
+        r2, readback = cam.read(tmp_rb)
+        rb_sha = digest(readback) if r2 == 1 and readback else ""
+        rb_mode = None
+        if readback:
+            try:
+                rb_mode, _ = _parse_kemco_warm_mode(readback)
+            except Exception:
+                rb_mode = None
+        if rb_sha != exp_sha or rb_mode != target_mode:
+            emit("warning", message="kemco.txt 回读不一致，正在尝试自动回滚原厂备份")
+            try:
+                _atomic_write(orig, orig_sha)
+            except Exception:
+                pass
+            raise RuntimeError("kemco.txt 回读校验不一致，已尝试回滚备份，请保留日志核实")
+        emit("log", message=f"kemco.txt 已安全切换为 warm.mode={target_mode} 且全文 SHA-256 回读一致")
+    finally:
+        for p in (tmp_new, tmp_rb):
+            try:
+                cam.C().delete_file(p)
+            except Exception:
+                pass
 
 
 TOOLS = {"sha": "sha256sum", "bbsha": "busybox sha256sum",
@@ -219,7 +343,7 @@ def _read_state(cam, emit, version, method, require_warm=False):
     data = _parse(out, token, keys, "安装状态")
     if data["inspect"] != "1" or data["end"] != "1":
         raise RuntimeError("相机状态未完整返回")
-    if require_warm and data["warm"] != "warm.mode=0":
+    if require_warm and data["warm"] not in ("warm.mode=0", "warm.mode=2"):
         raise RuntimeError("预检期间启动设置发生变化或无法核实，未上传插件")
     states = {"file": "存在", "absent": "未发现", "unknown": "无法确认"}
     results = {}
@@ -313,7 +437,7 @@ def _verify_file(cam, method, path, expected, size, final=False):
                 raise RuntimeError("最终校验未通过，检查项 " + key)
 
 
-def install(cam, blob, expected, check, emit, method):
+def install(cam, blob, expected, check, emit, method, warm_mode="0"):
     """One attempt. The caller must enforce a live session and a user confirmation."""
     if not blob or digest(blob) != expected:
         raise RuntimeError("插件内容与本次发布摘要不符")
@@ -321,6 +445,9 @@ def install(cam, blob, expected, check, emit, method):
         raise RuntimeError("未选择可用的校验工具")
     require_mount(cam)
     check()
+    if warm_mode == "2":
+        emit("phase", stage="install", message="正在安全切换冷启动（warm.mode=2 → 0，仅改 1 字节）")
+        switch_warm_mode(cam, "0", check, emit)
     emit("phase", stage="upload", message=f"上传插件 · {len(blob):,} 字节")
     resp, _ = cam.write(REMOTE_PLUGIN_TMP, blob)
     if resp != 1:

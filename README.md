@@ -8,18 +8,18 @@
 手机 OTG 直连安装、更新与管理 **Sony ZV-E10（第一代，固件 2.02 / 2.03）** 的 [ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) 插件，**无需电脑**，支持 **Shizuku 免 Root** 与 **Root** 双模式。
 
 > [!TIP]
-> ### 立即下载（当前最新版：v1.1.0 · 支持完整版 / 精简版 / 自选本地 .so 刷入）
+> ### 立即下载（当前最新版：v1.1.1 · 支持全新原厂机免电脑自动切冷启动）
 > | 下载方式 | 链接 | 说明 |
 > | :--- | :--- | :--- |
 > | **GitHub Releases（推荐）** | [前往下载最新版 APK](https://github.com/xiguadoudou/ZV-E10-Installer/releases/latest) | 始终指向最新正式版与更新日志 |
-> | **v1.1.0 APK 官方直链** | [ZV-E10-Installer-1.1.0.apk](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.1.0/ZV-E10-Installer-1.1.0.apk) | 约 22.2 MB · [SHA-256 校验文件](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.1.0/ZV-E10-Installer-1.1.0-SHA256.txt) |
-> | **国内加速镜像直链** | [通过 ghfast.top 下载 v1.1.0](https://ghfast.top/https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.1.0/ZV-E10-Installer-1.1.0.apk) | GitHub 访问较慢时使用（v1.0.8+ 支持在 App 内直接镜像自更新） |
+> | **v1.1.1 APK 官方直链** | [ZV-E10-Installer-1.1.1.apk](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.1.1/ZV-E10-Installer-1.1.1.apk) | 约 22.2 MB · [SHA-256 校验文件](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.1.1/ZV-E10-Installer-1.1.1-SHA256.txt) |
+> | **国内加速镜像直链** | [通过 ghfast.top 下载 v1.1.1](https://ghfast.top/https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.1.1/ZV-E10-Installer-1.1.1.apk) | GitHub 访问较慢时使用（v1.0.8+ 支持在 App 内直接镜像自更新） |
 
 ---
 
 ## 核心功能一览
 
-- **无需电脑，手机直刷**：一根支持数据传输的 OTG 线连接手机与相机即可完成安装、升级和状态检查。
+- **全新原厂机免电脑直装**：遇到未切冷启动的原厂机（`warm.mode=2`），在人工确认后按上游 `--enable-coldboot` 标准自动备份原厂 `/setting/kemco.txt`、严格仅改 1 字节切换 `warm.mode=0` 并全文回读校验（异常自动回滚），真正 100% 脱离电脑；同时提供「恢复原厂暖启动（`warm.mode=2`）」入口。
 - **双模式自动适配**：启动自动优先检测 **Shizuku（免 Root）**，也保留 **Root 模式** 供已 Root 设备直接切换。
 - **三大核心操作**：
   1. **完整版 / 精简版 / 自选定制版自由选**：首页可直接切换上游 **中文完整版**（全 18 项功能）、**中文精简版**（仅 LUT + 校色 + 触控，Fn 原厂）或 **导入本地自定义 `.so` / `.zip`**（强制过 ARMv7 / GLIBC ABI 校验），Shizuku 与 Root 双模式通用。

@@ -70,6 +70,7 @@ data class CheckUi(
     val install: Boolean = false,
     val inspectOnly: Boolean = false,
     val rollbackOnly: Boolean = false,
+    val restoreWarmBootOnly: Boolean = false,
     val pluginState: CameraPluginState? = null,
     val preInstallLabel: String? = null,
     val pluginLabel: String? = null,
@@ -98,4 +99,8 @@ data class CheckUi(
         get() = phase == Phase.INST_READY &&
             pluginState?.target == "file" && pluginState.configured == true &&
             pluginState.sha256.isNotBlank() && pluginState.sha256 == targetRelease?.sha256
+
+    val needsColdBootSwitch: Boolean
+        get() = phase == Phase.INST_READY && !inspectOnly && !rollbackOnly && !restoreWarmBootOnly &&
+            pluginState?.warmMode == "2"
 }

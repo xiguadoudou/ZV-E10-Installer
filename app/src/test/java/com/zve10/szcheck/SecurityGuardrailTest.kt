@@ -475,4 +475,34 @@ class SecurityGuardrailTest {
             CustomPluginStore.validateAndExtract(zipSingle("libzve10plugin.so", hardFloat), "bad.zip")
         }
     }
+
+    @Test
+    fun kemcoWarmModeEnforcesStrictOneBytePatchAndRejectsMalformedFiles() {
+        val stock = "foo=bar\r\nwarm.mode=2\r\nother=1\r\n".toByteArray(Charsets.US_ASCII)
+        val (cur, off) = KemcoWarmMode.parse(stock)
+        assertEquals('2', cur)
+        assertEquals('2'.code.toByte(), stock[off])
+
+        val cold = KemcoWarmMode.patch(stock, '0')
+        assertEquals(stock.size, cold.size)
+        assertEquals(1, stock.indices.count { stock[it] != cold[it] })
+        assertEquals("foo=bar\r\nwarm.mode=0\r\nother=1\r\n", cold.toString(Charsets.US_ASCII))
+
+        // Round-trip back to stock warm.mode=2 matches original byte-for-byte
+        val restored = KemcoWarmMode.patch(cold, '2')
+        assertTrue(stock.contentEquals(restored))
+
+        // Reject missing, duplicate, multi-char, or unsupported warm.mode values
+        for (bad in listOf(
+            "foo=bar\n",
+            "warm.mode=2\nwarm.mode=2\n",
+            "warm.mode=1\n",
+            "warm.mode=20\n",
+            "warm.mode= 2\n"
+        )) {
+            org.junit.Assert.assertThrows(LinkError::class.java) {
+                KemcoWarmMode.patch(bad.toByteArray(Charsets.US_ASCII), '0')
+            }
+        }
+    }
 }

@@ -52,6 +52,7 @@ fun CheckScreen(
     onInstall: () -> Unit,
     onInspect: () -> Unit,
     onRollback: () -> Unit,
+    onRestoreWarmBoot: () -> Unit = {},
     onOpenSdTools: () -> Unit = {},
     onCloseSdTools: () -> Unit = {},
     onPickSdRoot: () -> Unit = {},
@@ -114,7 +115,8 @@ fun CheckScreen(
                             onWriteSdOff = onWriteSdOff,
                             onWriteSdUninstall = onWriteSdUninstall,
                             onDeleteSdFlags = onDeleteSdFlags,
-                            onRollback = onRollback
+                            onRollback = onRollback,
+                            onRestoreWarmBoot = onRestoreWarmBoot
                         )
                     } else if (state.phase == Phase.IDLE) {
                         HomeContent(
@@ -195,6 +197,7 @@ private fun Header(state: CheckUi) {
                     state.phase == Phase.IDLE && state.showSdTools -> "关闭 / 卸载插件"
                     state.phase == Phase.IDLE -> "插件安装器"
                     state.rollbackOnly -> "恢复原厂引导"
+                    state.restoreWarmBootOnly -> "恢复原厂暖启动"
                     state.inspectOnly -> "机内插件检查"
                     else -> "插件安装 · ${if (state.mode == InstallMode.SHIZUKU) "Shizuku" else "Root"}"
                 },
@@ -747,10 +750,28 @@ private fun ConfirmCard(state: CheckUi) {
     Surface(shape = cardShape, color = Color.White) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(if (state.rollbackOnly) "恢复原厂引导前核对" else "安装前核对", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    when {
+                        state.rollbackOnly -> "恢复原厂引导前核对"
+                        state.restoreWarmBootOnly -> "恢复原厂暖启动前核对"
+                        else -> "安装前核对"
+                    },
+                    fontSize = 17.sp, fontWeight = FontWeight.Bold
+                )
                 Text(String.format(Locale.US, "剩余 %02d:%02d", min, sec), fontFamily = FontFamily.Monospace, color = palette.primary, fontWeight = FontWeight.Bold)
             }
             HorizontalDivider()
+            if (state.needsColdBootSwitch) {
+                Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFFFF3DC), border = BorderStroke(1.dp, Color(0xFFE0B46A))) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("检测到全新原厂暖启动（warm.mode=2）", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF613607))
+                        Text(
+                            "确认后将按上游 --enable-coldboot 标准安全切换：先在手机备份原厂 /setting/kemco.txt，严格仅改 1 字节（warm.mode=2 → 0）并全文回读 SHA-256 校验（异常自动回滚），随后写入插件。完成后务必拔电池 ≥ 5 秒冷启动生效。",
+                            fontSize = 12.sp, lineHeight = 18.sp, color = Color(0xFF613607)
+                        )
+                    }
+                }
+            }
             Text("机身固件：${ps.firmware}${if (ps.firmwareRaw.isNotBlank()) "（${ps.firmwareRaw}）" else ""}", fontSize = 14.sp)
             Text("启动设置：dmode=${ps.dmode} · warm.mode=${ps.warmMode} · 加载配置${ps.preloadState}", fontSize = 13.sp, color = palette.onSurfaceVariant)
             ps.anchorOk?.let { ok ->
@@ -1087,7 +1108,8 @@ private fun SdToolsContent(
     onWriteSdOff: () -> Unit,
     onWriteSdUninstall: () -> Unit,
     onDeleteSdFlags: () -> Unit,
-    onRollback: () -> Unit
+    onRollback: () -> Unit,
+    onRestoreWarmBoot: () -> Unit
 ) {
     val sd = state.sdFlags
     val connected = sd.treeUri != null
@@ -1231,6 +1253,12 @@ private fun SdToolsContent(
             ) {
                 Text("通过 USB 直连停用插件（恢复 dmode=3）")
             }
+            OutlinedButton(
+                onClick = onRestoreWarmBoot,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("通过 USB 直连恢复原厂暖启动（warm.mode=2）")
+            }
         }
     }
 }
@@ -1274,6 +1302,8 @@ private fun ActionBar(
                             Text(
                                 when {
                                     state.rollbackOnly -> "确认恢复原厂引导（dmode=3）"
+                                    state.restoreWarmBootOnly -> "确认恢复原厂暖启动（warm.mode=2）"
+                                    state.needsColdBootSwitch -> "确认切冷启动并安装插件"
                                     state.sameInstalled -> "仍要重新安装"
                                     else -> "已备份，开始安装"
                                 },

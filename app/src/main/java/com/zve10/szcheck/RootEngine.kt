@@ -416,10 +416,16 @@ internal class RootRun(
                 activeToken = tok
                 val same = st.target == "file" && st.configured == true &&
                     st.sha256.isNotBlank() && st.sha256 == download?.release?.sha256
+                val needsCold = st.warmMode == "2"
                 ui = ui.copy(
                     phase = Phase.INST_READY,
-                    title = if (same) "插件已是本次版本" else "核对版本并确认安装",
-                    detail = "请核对相机固件与插件版本。确认窗口 10 分钟，超时将自动结束连接。",
+                    title = when {
+                        needsCold -> "核对版本：需先切冷启动再安装"
+                        same -> "插件已是本次版本"
+                        else -> "核对版本并确认安装"
+                    },
+                    detail = if (needsCold) "检测到本机为出厂暖启动（warm.mode=2）。确认后将先备份原厂 kemco.txt、仅改 1 字节切换冷启动（warm.mode=0）并全文回读校验，随后安装插件。"
+                        else "请核对相机固件与插件版本。确认窗口 10 分钟，超时将自动结束连接。",
                     camera = CameraInfo("ZV-E10", st.firmware),
                     pluginState = st,
                     preInstallLabel = label,

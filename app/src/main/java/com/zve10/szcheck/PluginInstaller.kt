@@ -193,15 +193,16 @@ internal object PluginInstaller {
         return version
     }
 
-    private fun precheck(cam: CamSession, manifest: InstallManifest): Pair<String, String> {
+    private fun precheck(cam: CamSession, manifest: InstallManifest): Triple<String, String, String> {
         val version = readFirmware(cam, manifest)
         val (rc, text) = cam.sh("grep '^warm[.]mode=' /setting/kemco.txt 2>/dev/null", timeoutMs = 25000L)
         val values = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        if (rc != 0 || values != listOf("warm.mode=0")) {
+        val warmVal = values.singleOrNull()?.takeIf { it == "warm.mode=0" || it == "warm.mode=2" }
+        if (rc != 0 || warmVal == null) {
             val value = values.firstOrNull()?.take(35) ?: "无法读取"
-            throw LinkError("启动设置不符合要求（$value）", "未修改相机启动设置。")
+            throw LinkError("启动设置不符合要求（$value）", "仅支持原厂 warm.mode=0 或 warm.mode=2，未修改相机设置。")
         }
-        return version to manifest.firmwares.getValue(version)
+        return Triple(version, manifest.firmwares.getValue(version), warmVal.substring(10))
     }
 
     private fun probeTools(cam: CamSession, log: (String) -> Unit): List<String> {
@@ -270,7 +271,7 @@ internal object PluginInstaller {
         if (rc != 0) throw LinkError("读取相机安装状态失败（状态 $rc）")
         val data = parseFields(out, tok, keys, "安装状态")
         if (data["inspect"] != "1" || data["end"] != "1") throw LinkError("相机状态未完整返回")
-        if (requireWarm && data["warm"] != "warm.mode=0") {
+        if (requireWarm && data["warm"] !in setOf("warm.mode=0", "warm.mode=2")) {
             throw LinkError("预检期间启动设置发生变化或无法核实", "未上传插件。")
         }
         val stateLabels = mapOf("file" to "存在", "absent" to "未发现", "unknown" to "无法确认")
@@ -363,7 +364,10 @@ internal object PluginInstaller {
         log: (String) -> Unit,
         manifest: InstallManifest = InstallManifest.DEFAULT
     ): PreflightResult {
-        val (version, _) = precheck(cam, manifest)
+        val (version, _, preWarm) = precheck(cam, manifest)
+        if (preWarm == "2") {
+            log("检测到全新原厂暖启动（warm.mode=2），确认后将先备份并安全切换为冷启动（仅改 1 字节）")
+        }
         check()
         val anchor = verifyFirmwareAnchors(cam, manifest, requireMatch = true, log = log)
         check()
@@ -375,8 +379,96 @@ internal object PluginInstaller {
         log("本次文件校验使用 $method")
         check()
         val state = readState(cam, manifest, version, method, requireWarm = true, anchor = anchor, bootGuard = bg, log = log)
+        if (state.warmMode != preWarm) {
+            throw LinkError("预检期间 warm.mode 状态发生变化（$preWarm → ${state.warmMode}），已停止")
+        }
         check()
         return PreflightResult(state, method)
+    }
+
+    /**
+     * Exact Kotlin port of upstream `_switch_kemco_warm_mode`:
+     * pull -> phone backup -> strict 1-byte patch -> upload & readback -> atomic replace + sync
+     * -> pull final readback & SHA-256 verify (with automatic rollback on mismatch).
+     */
+    fun switchWarmMode(
+        cam: CamSession,
+        targetMode: Char,
+        backupDir: java.io.File?,
+        check: () -> Unit,
+        log: (String) -> Unit
+    ) {
+        requireMount(cam)
+        check()
+        val actionLabel = if (targetMode == '0') "冷启动（warm.mode=0）" else "原厂暖启动（warm.mode=2）"
+        log("正在读取相机 /setting/kemco.txt 准备切换至 $actionLabel")
+        val (cpRc, _) = cam.sh("cp ${KemcoWarmMode.REMOTE_PATH} ${KemcoWarmMode.REMOTE_TMP_ORIG}", timeoutMs = 25000L)
+        if (cpRc != 0) throw LinkError("无法读取相机 /setting/kemco.txt（状态 $cpRc）", "未修改任何设置。")
+        val origBytes = try {
+            val (rRc, data) = cam.read(KemcoWarmMode.REMOTE_TMP_ORIG)
+            if (rRc != 1L || data.isEmpty()) throw LinkError("拉取 /setting/kemco.txt 失败（rc=$rRc）")
+            data
+        } finally {
+            runCatching { cam.jiritsuDelete(KemcoWarmMode.REMOTE_TMP_ORIG) }
+        }
+        check()
+        val (curMode, _) = KemcoWarmMode.parse(origBytes)
+        val origSha = sha256Hex(origBytes)
+        val saved = KemcoWarmMode.savePhoneBackup(backupDir, origBytes)
+        log("已备份原厂 kemco.txt（${origBytes.size} 字节 · SHA-256 ${origSha.take(12)}…${if (saved != null) " · 已存入手机备份" else ""}）")
+        if (curMode == targetMode) {
+            log("相机当前已是 warm.mode=$targetMode，无需修改 kemco.txt")
+            return
+        }
+
+        val patched = KemcoWarmMode.patch(origBytes, targetMode)
+        val expectedSha = sha256Hex(patched)
+        check()
+
+        fun atomicWriteKemco(bytes: ByteArray, sha: String) {
+            val (wRc, _) = cam.write(KemcoWarmMode.REMOTE_TMP_NEW, bytes)
+            if (wRc != 1L) throw LinkError("上传 kemco.txt 暂存文件失败（rc=$wRc）")
+            val (rbTmpRc, rbTmp) = cam.read(KemcoWarmMode.REMOTE_TMP_NEW)
+            if (rbTmpRc != 1L || sha256Hex(rbTmp) != sha) {
+                throw LinkError("kemco.txt 暂存回读 SHA-256 不一致，未替换原文件")
+            }
+            runSteps(
+                cam,
+                listOf(
+                    Triple("kcopy", "写入 kemco 临时副本", "cp ${KemcoWarmMode.REMOTE_TMP_NEW} ${KemcoWarmMode.REMOTE_STAGED}"),
+                    Triple("kchmod", "设置 kemco 权限", "chmod 0644 ${KemcoWarmMode.REMOTE_STAGED}"),
+                    Triple("kmv", "替换 /setting/kemco.txt", "mv -f ${KemcoWarmMode.REMOTE_STAGED} ${KemcoWarmMode.REMOTE_PATH}"),
+                    Triple("ksync", "同步 kemco.txt", "sync")
+                ),
+                timeoutMs = 65000L,
+                log = log
+            )
+        }
+
+        try {
+            log("正在精确修改 1 字节（warm.mode=$curMode → $targetMode · 新 SHA-256 ${expectedSha.take(12)}…）")
+            atomicWriteKemco(patched, expectedSha)
+            check()
+            val (rbCpRc, _) = cam.sh("cp ${KemcoWarmMode.REMOTE_PATH} ${KemcoWarmMode.REMOTE_TMP_RB}", timeoutMs = 25000L)
+            if (rbCpRc != 0) throw LinkError("替换后无法回读 /setting/kemco.txt（状态 $rbCpRc）")
+            val readback = try {
+                val (rRc, data) = cam.read(KemcoWarmMode.REMOTE_TMP_RB)
+                if (rRc != 1L) ByteArray(0) else data
+            } finally {
+                runCatching { cam.jiritsuDelete(KemcoWarmMode.REMOTE_TMP_RB) }
+            }
+            val rbSha = sha256Hex(readback)
+            val rbMode = runCatching { KemcoWarmMode.parse(readback).first }.getOrNull()
+            if (rbSha != expectedSha || rbMode != targetMode) {
+                log("⚠️ kemco.txt 回读不一致（期望 ${expectedSha.take(12)}，实得 ${rbSha.take(12)}），正在自动回滚原厂备份…")
+                runCatching { atomicWriteKemco(origBytes, origSha) }
+                throw LinkError("kemco.txt 回读校验不一致，已尝试自动回滚原厂备份，请保留日志核实")
+            }
+            log("kemco.txt 已安全切换为 warm.mode=$targetMode 且全文 SHA-256 回读一致")
+        } finally {
+            runCatching { cam.jiritsuDelete(KemcoWarmMode.REMOTE_TMP_NEW) }
+            runCatching { cam.jiritsuDelete(KemcoWarmMode.REMOTE_TMP_RB) }
+        }
     }
 
     fun disablePreload(
@@ -488,7 +580,9 @@ internal object PluginInstaller {
         check: () -> Unit,
         onStage: (Phase, String, String) -> Unit,
         log: (String) -> Unit,
-        manifest: InstallManifest = InstallManifest.DEFAULT
+        manifest: InstallManifest = InstallManifest.DEFAULT,
+        currentWarmMode: String = "0",
+        backupDir: java.io.File? = null
     ) {
         if (blob.isEmpty() || sha256Hex(blob) != expectedSha) {
             throw LinkError("插件内容与本次发布摘要不符")
@@ -497,6 +591,10 @@ internal object PluginInstaller {
         if (method !in TOOLS.values) throw LinkError("未选择可用的校验工具")
         requireMount(cam)
         check()
+        if (currentWarmMode == "2") {
+            onStage(Phase.INST_WRITE, "正在安全切换冷启动（warm.mode=2 → 0）", "先备份原厂 kemco.txt，仅修改 1 字节并回读校验，请勿断电或拔线。")
+            switchWarmMode(cam, '0', backupDir, check, log)
+        }
         onStage(Phase.INST_UPLOAD, "正在上传插件 · ${String.format(Locale.US, "%,d", blob.size)} 字节", "请勿断电、拔线、操作相机或切换应用。")
         val (resp, _) = cam.write(manifest.remoteTmpPath, blob)
         if (resp != 1L) throw LinkError("上传未确认（resp=$resp）")

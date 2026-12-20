@@ -24,7 +24,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  *     Install mode: run preflight, enter INST_READY and wait up to 10 minutes for the user
  *     to confirm the one-time nonce token, then write + verify with retries disabled.
  */
-enum class RunAction { INSTALL, INSPECT, DISABLE_PRELOAD }
+enum class RunAction { INSTALL, INSPECT, DISABLE_PRELOAD, RESTORE_WARMBOOT }
 
 internal class InstallRun(
     private val action: RunAction,
@@ -38,6 +38,7 @@ internal class InstallRun(
     private val payload: ByteArray,
     private val catalog: VersionCatalog,
     private val manifest: InstallManifest = InstallManifest.DEFAULT,
+    private val backupDir: java.io.File? = null,
     private val suFound: Boolean = false,
     private val front: () -> Boolean,
     private val clock: () -> Long,
@@ -47,6 +48,7 @@ internal class InstallRun(
 ) {
     private val inspectOnly get() = action == RunAction.INSPECT
     private val rollbackOnly get() = action == RunAction.DISABLE_PRELOAD
+    private val restoreWarmBootOnly get() = action == RunAction.RESTORE_WARMBOOT
     private val start = clock()
     private val rng = SecureRandom()
     private var ui = CheckUi(
@@ -54,6 +56,7 @@ internal class InstallRun(
         install = true,
         inspectOnly = inspectOnly,
         rollbackOnly = rollbackOnly,
+        restoreWarmBootOnly = restoreWarmBootOnly,
         phase = Phase.SHIZUKU,
         title = "正在检查 Shizuku 权限",
         detail = ""
@@ -421,15 +424,22 @@ internal class InstallRun(
         val deadline = clock() + 600_000L // 10 minutes
         val same = release != null && state.target == "file" && state.configured == true &&
             state.sha256.isNotBlank() && state.sha256 == release.sha256
+        val needsColdSwitch = !rollbackOnly && !restoreWarmBootOnly && !inspectOnly && state.warmMode == "2"
         ui = ui.copy(
             phase = Phase.INST_READY,
             title = when {
                 rollbackOnly -> "确认恢复原厂引导（dmode=3）"
+                restoreWarmBootOnly -> "确认恢复原厂暖启动（warm.mode=2）"
+                needsColdSwitch -> "核对版本：需先切冷启动再安装"
                 same -> "插件已是本次版本"
                 else -> "核对版本并确认安装"
             },
-            detail = if (rollbackOnly) "仅恢复 dmode=3、清空 preload 并清理看门狗，不触碰 /etc/ld.so.preload 或 kemco.txt。确认窗口 10 分钟。"
-                else "请核对相机固件、基线字节与插件版本。确认窗口 10 分钟，超时将自动结束连接。",
+            detail = when {
+                rollbackOnly -> "仅恢复 dmode=3、清空 preload 并清理看门狗，不触碰 /etc/ld.so.preload 或 kemco.txt。确认窗口 10 分钟。"
+                restoreWarmBootOnly -> "将备份当前 kemco.txt，严格仅改 1 字节恢复原厂 warm.mode=2 并回读 SHA-256 校验。确认窗口 10 分钟。"
+                needsColdSwitch -> "检测到本机为出厂暖启动（warm.mode=2）。确认后将先备份原厂 kemco.txt、仅改 1 字节切换冷启动（warm.mode=0）并全文回读校验，随后安装插件。"
+                else -> "请核对相机固件、基线字节与插件版本。确认窗口 10 分钟，超时将自动结束连接。"
+            },
             pluginState = state,
             preInstallLabel = label,
             pluginLabel = label,
@@ -603,7 +613,41 @@ internal class InstallRun(
                         if (!handle.descriptorOk()) throw LinkError("原 0336 连接描述符变化")
                     }
 
-                    if (rollbackOnly) {
+                    if (restoreWarmBootOnly) {
+                        show(Phase.INST_PRECHECK, "正在读取当前启动配置（warm.mode）", "确认后再恢复原厂暖启动 warm.mode=2。")
+                        val state = PluginInstaller.inspectState(cam, checkLink, ::log, manifest)
+                        val label = catalog.describe(state, null)
+                        ui = ui.copy(camera = CameraInfo("ZV-E10", state.firmware))
+                        if (state.warmMode == "2") {
+                            ui = ui.copy(pluginState = state, pluginLabel = label)
+                            show(Phase.PASSED, "当前已是原厂暖启动（warm.mode=2）", "${state.summary}\n\n无需修改相机设置。")
+                            onFinish(false, null)
+                        } else {
+                            val proceed = waitForUserConfirmation(svcNode, handle, cam, state, label, null)
+                            if (!proceed) {
+                                val advice = FailureGuide.build(InstallMode.SHIZUKU, Phase.INST_READY, "已结束连接，未修改设置", "", false, false, suFound)
+                                ui = ui.copy(advice = advice)
+                                show(Phase.STOPPED, "已结束连接，未修改设置", "相机启动配置保持原样。")
+                                onFinish(false, null)
+                            } else {
+                                writing = true
+                                cam.writing = true
+                                show(Phase.INST_WRITE, "正在恢复原厂暖启动（warm.mode=2）", "仅修改 1 字节并回读 SHA-256，请勿拔线或断电。")
+                                PluginInstaller.switchWarmMode(cam, '2', backupDir, checkLink, ::log)
+                                ui = ui.copy(
+                                    pluginState = state.copy(warmMode = "2"),
+                                    pluginLabel = "已恢复原厂暖启动（warm.mode=2）"
+                                )
+                                show(
+                                    Phase.PASSED,
+                                    "已恢复原厂暖启动（warm.mode=2）",
+                                    "已将 /setting/kemco.txt 精确修改 1 字节恢复为 warm.mode=2 并通过全文 SHA-256 回读校验。\n" +
+                                        "请安全弹出存储后关机取电池 5 秒冷启动生效。"
+                                )
+                                onFinish(false, null)
+                            }
+                        }
+                    } else if (rollbackOnly) {
                         show(Phase.INST_PRECHECK, "正在读取当前启动配置与插件状态", "确认后再恢复原厂 dmode=3。")
                         val state = PluginInstaller.inspectState(cam, checkLink, ::log, manifest)
                         val label = catalog.describe(state, null)
@@ -673,7 +717,9 @@ internal class InstallRun(
                                 check = checkLink,
                                 onStage = { p, t, d -> show(p, t, d) },
                                 log = ::log,
-                                manifest = manifest
+                                manifest = manifest,
+                                currentWarmMode = preflight.state.warmMode,
+                                backupDir = backupDir
                             )
                             ui = ui.copy(
                                 pluginLabel = "已安装 · ${dl.release.label}",
@@ -682,6 +728,7 @@ internal class InstallRun(
                                     sha256 = dl.release.sha256,
                                     configured = true,
                                     dmode = "3p",
+                                    warmMode = "0",
                                     preloadState = "匹配"
                                 )
                             )

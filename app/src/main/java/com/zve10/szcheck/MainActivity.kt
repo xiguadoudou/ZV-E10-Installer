@@ -78,6 +78,10 @@ class MainActivity : ComponentActivity() {
                     model.closeSdTools()
                     model.start(RunAction.DISABLE_PRELOAD)
                 },
+                onRestoreWarmBoot = {
+                    model.closeSdTools()
+                    model.start(RunAction.RESTORE_WARMBOOT)
+                },
                 onOpenSdTools = model::openSdTools,
                 onCloseSdTools = model::closeSdTools,
                 onPickSdRoot = ::pickSdRoot,
@@ -606,6 +610,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
     fun start(action: RunAction) {
         val inspectOnly = action == RunAction.INSPECT
         val rollbackOnly = action == RunAction.DISABLE_PRELOAD
+        val restoreWarmBootOnly = action == RunAction.RESTORE_WARMBOOT
         synchronized(lock) {
             if (!inFront || ui.value.running || job?.isCompleted == false) return
             if (ui.value.restoreNeeded) return
@@ -615,8 +620,8 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
             resultJob = null
             observer = ResultObserver()
             val app = getApplication<Application>()
-            // Stock rollback always uses the Shizuku pure-Kotlin engine so it never touches Root runtime.
-            val mode = if (rollbackOnly) InstallMode.SHIZUKU else ui.value.mode
+            // Stock rollback & warm-boot restore always use the Shizuku pure-Kotlin engine.
+            val mode = if (rollbackOnly || restoreWarmBootOnly) InstallMode.SHIZUKU else ui.value.mode
             val edition = ui.value.pluginEdition
             val dlMode = ui.value.downloadMode
             val customMirror = ui.value.customMirror
@@ -625,6 +630,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                 RunAction.INSTALL -> "插件安装（${edition.shortLabel}）"
                 RunAction.INSPECT -> "仅检查插件状态"
                 RunAction.DISABLE_PRELOAD -> "恢复原厂引导"
+                RunAction.RESTORE_WARMBOOT -> "恢复原厂暖启动"
             }
             val engineLabel = if (mode == InstallMode.SHIZUKU) "Shizuku" else "Root-1.3.3"
             val prefix = "ZV-E10 插件安装器 ${BuildConfig.VERSION_NAME} · $engineLabel · $modeLabel · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}"
@@ -640,6 +646,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                 install = true,
                 inspectOnly = inspectOnly,
                 rollbackOnly = rollbackOnly,
+                restoreWarmBootOnly = restoreWarmBootOnly,
                 pendingReview = ui.value.pendingReview,
                 restoreNeeded = ui.value.restoreNeeded,
                 phase = if (mode == InstallMode.SHIZUKU) Phase.SHIZUKU else Phase.ROOT_AUTH,
@@ -681,6 +688,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                         payload = payload,
                         catalog = catalog,
                         manifest = manifest,
+                        backupDir = runCatching { File(app.noBackupFilesDir, "kemco_backup") }.getOrNull(),
                         suFound = env.suFound,
                         front = front,
                         clock = SystemClock::elapsedRealtime,

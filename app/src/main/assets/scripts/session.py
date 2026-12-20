@@ -246,7 +246,7 @@ class Session:
         self.confirmed = True
         self.link.writing = True
         self.stage = "flash"
-        install(self.link.cam, blob, self.expected, self.link.check, self.emit, method)
+        install(self.link.cam, blob, self.expected, self.link.check, self.emit, method, warm_mode=info.get("warm_mode", "0"))
         return info
 
     def check_cancel(self):
