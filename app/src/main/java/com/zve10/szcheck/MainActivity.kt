@@ -48,6 +48,12 @@ class MainActivity : ComponentActivity() {
         model.onSdTreeSelected(uri)
     }
 
+    private val customPluginLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) model.importCustomPlugin(uri)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -55,6 +61,9 @@ class MainActivity : ComponentActivity() {
             CheckScreen(
                 state = state,
                 onSelectMode = model::selectMode,
+                onSelectPluginEdition = model::selectPluginEdition,
+                onImportCustomPlugin = ::pickCustomPlugin,
+                onClearCustomPlugin = model::clearCustomPlugin,
                 onSelectDownloadMode = model::selectDownloadMode,
                 onCustomMirrorChange = model::setCustomMirror,
                 onRefreshEnv = model::refreshEnv,
@@ -120,6 +129,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun pickCustomPlugin() {
+        runCatching {
+            customPluginLauncher.launch(arrayOf("*/*"))
+        }.onFailure {
+            Toast.makeText(this, "无法打开文件选择器，请确认系统文件管理器未被禁用。", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun installApk(apkPath: String) {
         val file = File(apkPath)
         if (!file.isFile) {
@@ -164,6 +181,10 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
     private val lock = Any()
     private val ui = MutableStateFlow(
         CheckUi(
+            pluginEdition = runCatching {
+                PluginEdition.valueOf(prefs.getString("plugin_edition", PluginEdition.FULL.name) ?: PluginEdition.FULL.name)
+            }.getOrDefault(PluginEdition.FULL),
+            customPlugin = CustomPluginStore.readMeta(app),
             downloadMode = runCatching {
                 DownloadMode.valueOf(prefs.getString("download_mode", DownloadMode.AUTO.name) ?: DownloadMode.AUTO.name)
             }.getOrDefault(DownloadMode.AUTO),
@@ -350,6 +371,46 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun selectPluginEdition(edition: PluginEdition) {
+        prefs.edit().putString("plugin_edition", edition.name).apply()
+        synchronized(lock) {
+            if (ui.value.running) return
+            ui.value = ui.value.copy(pluginEdition = edition, customPluginError = null)
+        }
+    }
+
+    fun importCustomPlugin(uri: Uri) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val meta = CustomPluginStore.importFromUri(app, uri)
+                prefs.edit().putString("plugin_edition", PluginEdition.CUSTOM.name).apply()
+                synchronized(lock) {
+                    ui.value = ui.value.copy(
+                        pluginEdition = PluginEdition.CUSTOM,
+                        customPlugin = meta,
+                        customPluginError = null
+                    )
+                }
+            } catch (e: Exception) {
+                synchronized(lock) {
+                    ui.value = ui.value.copy(
+                        customPluginError = e.message ?: "导入失败，请确认文件是有效的 ZVE10-Plugin .so 或 .zip"
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearCustomPlugin() {
+        val app = getApplication<Application>()
+        CustomPluginStore.clear(app)
+        synchronized(lock) {
+            if (ui.value.running) return
+            ui.value = ui.value.copy(customPlugin = null, customPluginError = null)
+        }
+    }
+
     fun selectDownloadMode(mode: DownloadMode) {
         prefs.edit().putString("download_mode", mode.name).apply()
         synchronized(lock) {
@@ -528,10 +589,13 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
             resultJob = null
             ui.value = CheckUi(
                 mode = ui.value.mode,
+                pluginEdition = ui.value.pluginEdition,
+                customPlugin = ui.value.customPlugin,
                 downloadMode = ui.value.downloadMode,
                 customMirror = ui.value.customMirror,
                 env = ui.value.env,
                 appUpdate = ui.value.appUpdate,
+                appUpdateProgress = ui.value.appUpdateProgress,
                 pendingReview = prefs.getBoolean("pending_review", false),
                 restoreNeeded = prefs.getBoolean("restore_needed", false)
             )
@@ -553,11 +617,12 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
             val app = getApplication<Application>()
             // Stock rollback always uses the Shizuku pure-Kotlin engine so it never touches Root runtime.
             val mode = if (rollbackOnly) InstallMode.SHIZUKU else ui.value.mode
+            val edition = ui.value.pluginEdition
             val dlMode = ui.value.downloadMode
             val customMirror = ui.value.customMirror
             val env = ui.value.env
             val modeLabel = when (action) {
-                RunAction.INSTALL -> "插件安装"
+                RunAction.INSTALL -> "插件安装（${edition.shortLabel}）"
                 RunAction.INSPECT -> "仅检查插件状态"
                 RunAction.DISABLE_PRELOAD -> "恢复原厂引导"
             }
@@ -567,6 +632,8 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
 
             ui.value = CheckUi(
                 mode = mode,
+                pluginEdition = edition,
+                customPlugin = ui.value.customPlugin,
                 downloadMode = dlMode,
                 customMirror = customMirror,
                 env = env,
@@ -609,7 +676,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                         senserPort = AndroidSenserPort(app, foreground = front),
                         local = { volumes(app) },
                         listen = { DriveWatch.start(app, it) },
-                        loadPlugin = { report -> downloadPhonePlugin(app, dlMode, customMirror, manifest, report) },
+                        loadPlugin = { report -> downloadPhonePlugin(app, dlMode, customMirror, manifest, edition, report) },
                         keys = keys,
                         payload = payload,
                         catalog = catalog,
@@ -626,10 +693,13 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                                 if (id == generation) {
                                     val advice = if (next.running) null else storageAdvice(runCatching { volumes(app) }.getOrNull())
                                     ui.value = next.copy(
+                                        pluginEdition = ui.value.pluginEdition,
+                                        customPlugin = ui.value.customPlugin,
                                         downloadMode = ui.value.downloadMode,
                                         customMirror = ui.value.customMirror,
                                         env = ui.value.env,
                                         appUpdate = ui.value.appUpdate,
+                                        appUpdateProgress = ui.value.appUpdateProgress,
                                         pendingReview = if (inspectOnly) ui.value.pendingReview else next.uncertain,
                                         logs = listOf(prefix) + next.logs,
                                         storageLine = advice
@@ -652,7 +722,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                     val runner = RootRun(
                         inspectOnly = inspectOnly,
                         runtime = RootRuntimeManager(app),
-                        loadPlugin = { report -> downloadPhonePlugin(app, dlMode, customMirror, manifest, report) },
+                        loadPlugin = { report -> downloadPhonePlugin(app, dlMode, customMirror, manifest, edition, report) },
                         catalog = catalog,
                         manifest = manifest,
                         clock = SystemClock::elapsedRealtime,
@@ -667,10 +737,13 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                                 if (id == generation) {
                                     val advice = if (next.running) null else storageAdvice(runCatching { volumes(app) }.getOrNull())
                                     ui.value = next.copy(
+                                        pluginEdition = ui.value.pluginEdition,
+                                        customPlugin = ui.value.customPlugin,
                                         downloadMode = ui.value.downloadMode,
                                         customMirror = ui.value.customMirror,
                                         env = ui.value.env,
                                         appUpdate = ui.value.appUpdate,
+                                        appUpdateProgress = ui.value.appUpdateProgress,
                                         pendingReview = if (inspectOnly) ui.value.pendingReview else next.uncertain,
                                         logs = listOf(prefix) + next.logs,
                                         storageLine = advice

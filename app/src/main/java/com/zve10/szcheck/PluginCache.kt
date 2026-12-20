@@ -23,8 +23,8 @@ internal data class CacheLookup(val source: PluginSource, val bytes: ByteArray? 
  * length and digest always come from a fresh release response, never the disk.
  * Only verified bytes can replace the previous file, in a single rename.
  */
-class PluginCache(private val directory: File) {
-    internal val entry = File(directory, "full-zh.cache")
+class PluginCache(private val directory: File, fileName: String = "full-zh.cache") {
+    internal val entry = File(directory, fileName)
     private val magic = 0x5a565031 // ZVP1
 
     /** Existence does not imply that this is the current, verified release. */

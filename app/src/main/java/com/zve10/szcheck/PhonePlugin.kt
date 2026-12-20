@@ -21,19 +21,25 @@ internal suspend fun downloadPhonePlugin(
     mode: DownloadMode = DownloadMode.AUTO,
     customMirror: String = "",
     manifest: InstallManifest = InstallManifest.DEFAULT,
+    edition: PluginEdition = PluginEdition.FULL,
     report: (String) -> Unit
 ): PluginDownload =
     withContext(Dispatchers.IO) {
         cacheLock.withLock {
+            if (edition == PluginEdition.CUSTOM) {
+                report(PREFIX + "正在核对已导入的本地自定义插件（ABI 与 SHA-256）")
+                return@withLock CustomPluginStore.loadVerified(app)
+            }
             val directory = runCatching { app.noBackupFilesDir }.getOrNull()
                 ?: throw LinkError("无法访问手机应用存储")
             val mirrors = MirrorPolicy.buildList(mode, customMirror)
             val client = PluginClient(
-                cache = PluginCache(File(directory, "plugins")),
+                cache = PluginCache(File(directory, "plugins"), edition.cacheFile),
                 mirrors = mirrors,
                 mirrorFirst = mode == DownloadMode.MIRROR_FIRST,
                 enforceCompatibility = true,
-                manifest = manifest
+                manifest = manifest,
+                edition = edition
             )
             suspendCancellableCoroutine { pending ->
                 pending.invokeOnCancellation { client.cancel() }

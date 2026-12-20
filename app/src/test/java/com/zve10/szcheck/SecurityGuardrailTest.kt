@@ -436,4 +436,43 @@ class SecurityGuardrailTest {
         assertFalse(SdCardTools.isManagedFlagName("PRIVATE"))
         assertFalse(SdCardTools.isManagedFlagName("ZVP_LOOKS"))
     }
+
+    @Test
+    fun pluginEditionAssetMappingAndCustomZipImportAbiValidation() {
+        assertEquals("libzve10plugin-full-zh.so", InstallManifest.DEFAULT.assetNameFor(PluginEdition.FULL))
+        assertEquals("libzve10plugin-lite-zh.so", InstallManifest.DEFAULT.assetNameFor(PluginEdition.LITE))
+        assertEquals("v1.0.10 中文精简版", PluginRelease("v1.0.10", 123, "a".repeat(64), null, PluginEdition.LITE).label)
+        assertTrue(PluginRelease("custom.so", 123, "a".repeat(64), null, PluginEdition.CUSTOM).label.contains("自选定制版"))
+
+        val validSo = ByteArray(128).apply {
+            this[0] = 0x7f; this[1] = 0x45; this[2] = 0x4c; this[3] = 0x46
+            this[4] = 1; this[5] = 1; this[6] = 1
+            this[16] = 3; this[18] = 40; this[39] = 5 // ARMv7 soft-float EABI5
+        }
+        val (_, rawMeta) = CustomPluginStore.validateAndExtract(validSo, "my-custom.so")
+        assertEquals("my-custom.so", rawMeta.fileName)
+        assertEquals(sha256Hex(validSo), rawMeta.sha256)
+
+        // Nested zip (simulating GitHub Actions Custom Plugin Build artifact download)
+        fun zipSingle(entryName: String, content: ByteArray): ByteArray {
+            val baos = java.io.ByteArrayOutputStream()
+            java.util.zip.ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry(entryName))
+                zos.write(content)
+                zos.closeEntry()
+            }
+            return baos.toByteArray()
+        }
+        val innerZip = zipSingle("libzve10plugin-custom-zh.so", validSo)
+        val outerZip = zipSingle("zve10-plugin-custom-zh.zip", innerZip)
+        val (extracted, zipMeta) = CustomPluginStore.validateAndExtract(outerZip, "artifact.zip")
+        assertEquals("libzve10plugin-custom-zh.so", zipMeta.fileName)
+        assertEquals(sha256Hex(validSo), sha256Hex(extracted))
+
+        // Hard-float ELF inside zip must be rejected by ElfAbiVerifier
+        val hardFloat = validSo.copyOf().apply { this[37] = 0x04 } // EF_ARM_ABI_FLOAT_HARD
+        org.junit.Assert.assertThrows(ReleaseProblem::class.java) {
+            CustomPluginStore.validateAndExtract(zipSingle("libzve10plugin.so", hardFloat), "bad.zip")
+        }
+    }
 }

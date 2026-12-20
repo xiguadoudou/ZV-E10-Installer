@@ -14,8 +14,52 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLException
 import kotlin.concurrent.thread
 
-data class PluginRelease(val tag: String, val size: Int, val sha256: String, val assetId: Long? = null) {
-    val label get() = "$tag 中文完整版"
+enum class PluginEdition(
+    val key: String,
+    val title: String,
+    val shortLabel: String,
+    val assetName: String,
+    val cacheFile: String,
+    val badge: String,
+    val desc: String
+) {
+    FULL(
+        key = "full-zh",
+        title = "完整版（中文）",
+        shortLabel = "中文完整版",
+        assetName = "libzve10plugin-full-zh.so",
+        cacheFile = "full-zh.cache",
+        badge = "全 18 项功能",
+        desc = "全部功能：LUT、二维调色盘 + Fn 长按、屏幕校色、画幅遮罩、姿势线稿、超采/OpenGate、自定义快门音、5GHz Wi-Fi、原厂菜单全触控等"
+    ),
+    LITE(
+        key = "lite-zh",
+        title = "精简版（中文）",
+        shortLabel = "中文精简版",
+        assetName = "libzve10plugin-lite-zh.so",
+        cacheFile = "lite-zh.cache",
+        badge = "轻量 · Fn 原厂",
+        desc = "轻量核心：仅含 LUT（V2/V1 与左滑滤镜抽屉）、屏幕校色/监看 LUT 与原厂菜单全触控，Fn 键 100% 保持原厂行为，体积更小"
+    ),
+    CUSTOM(
+        key = "custom-local",
+        title = "自选功能（本地导入）",
+        shortLabel = "自选定制版",
+        assetName = "libzve10plugin.so",
+        cacheFile = "custom-local.so",
+        badge = "自定义裁剪",
+        desc = "使用上游 GitHub Actions「Custom Plugin Build」勾选所需模块编出 .so 或 .zip，导入本应用通过 ARMv7/GLIBC ABI 校验后刷入"
+    )
+}
+
+data class PluginRelease(
+    val tag: String,
+    val size: Int,
+    val sha256: String,
+    val assetId: Long? = null,
+    val edition: PluginEdition = PluginEdition.FULL
+) {
+    val label get() = if (edition == PluginEdition.CUSTOM) "自选定制版（$tag）" else "$tag ${edition.shortLabel}"
 }
 enum class DownloadMode(val label: String, val desc: String) {
     AUTO("自动（推荐）", "先 GitHub 官方直连，失败自动切换国内镜像"),
@@ -84,7 +128,7 @@ object ReleasePolicy {
     fun url(tag: String, file: String = FILE) = "$PROJECT/releases/download/$tag/$file"
     fun assetApi(id: Long) = "$RELEASES/assets/$id"
 
-    fun metadata(body: String, file: String = FILE): PluginRelease {
+    fun metadata(body: String, file: String = FILE, edition: PluginEdition = PluginEdition.FULL): PluginRelease {
         val json = JSONObject(body)
         val tag = json.getString("tag_name")
         if (tag.length > 60 || !validTag.matches(tag) || json.getBoolean("draft") ||
@@ -106,7 +150,7 @@ object ReleasePolicy {
         val id = (asset.opt("id") as? Number)?.let {
             if (it is Int || it is Long) it.toLong() else null
         }?.takeIf { it > 0 && asset.optString("url") == assetApi(it) }
-        return PluginRelease(tag, size.toInt(), digest.substringAfter(':'), id)
+        return PluginRelease(tag, size.toInt(), digest.substringAfter(':'), id, edition)
     }
 
     fun checkRedirect(url: URL, extraHost: String? = null) {
@@ -156,8 +200,10 @@ class PluginClient(
     private val mirrors: List<String> = emptyList(),
     private val mirrorFirst: Boolean = false,
     private val enforceCompatibility: Boolean = false,
-    private val manifest: InstallManifest = InstallManifest.DEFAULT
+    private val manifest: InstallManifest = InstallManifest.DEFAULT,
+    private val edition: PluginEdition = PluginEdition.FULL
 ) {
+    private val targetAssetName: String get() = manifest.assetNameFor(edition)
     @Volatile private var cancelled = false
     @Volatile private var current: HttpsURLConnection? = null
 
@@ -217,7 +263,7 @@ class PluginClient(
                         ReleasePolicy.checkRedirect(target, extraHost)
                     }
                     403, 429 -> throw ReleaseProblem("GitHub 拒绝访问或请求受限（$status），请稍后再试")
-                    404 -> throw ReleaseProblem("插件最新正式版或中文完整版暂不可用（404）")
+                    404 -> throw ReleaseProblem("插件最新正式版或${edition.shortLabel}暂不可用（404）")
                     408, in 500..599 -> throw TemporaryHttpError(status)
                     else -> throw ReleaseProblem("无法取得 GitHub 发布文件（HTTP $status）")
                 }
@@ -266,7 +312,7 @@ class PluginClient(
         report(Transfer("正在检查 GitHub 最新正式版", step = PluginStep.VERSION, announce = true))
         val bytes = get(ReleasePolicy.API, ReleasePolicy.MAX_METADATA, PluginStep.VERSION, report)
         val release = try {
-            ReleasePolicy.metadata(bytes.toString(Charsets.UTF_8), manifest.assetName)
+            ReleasePolicy.metadata(bytes.toString(Charsets.UTF_8), targetAssetName, edition)
         } catch (problem: ReleaseProblem) {
             throw problem
         } catch (_: Exception) {
@@ -308,7 +354,7 @@ class PluginClient(
 
     private fun tryMirror(prefix: String, release: PluginRelease, reason: String, report: (Transfer) -> Unit): ByteArray {
         val host = MirrorPolicy.hostOf(prefix)
-        val url = prefix + ReleasePolicy.url(release.tag, manifest.assetName)
+        val url = prefix + ReleasePolicy.url(release.tag, targetAssetName)
         report(Transfer("$reason ${release.label}（镜像 $host）", 0, PluginStep.DOWNLOAD, true))
         val deadline = nowMs() + 35_000L
         val bytes = try {
@@ -333,7 +379,7 @@ class PluginClient(
     }
 
     private fun downloadAsset(release: PluginRelease, reason: String, report: (Transfer) -> Unit): Pair<ByteArray, String?> {
-        val directUrl = ReleasePolicy.url(release.tag, manifest.assetName)
+        val directUrl = ReleasePolicy.url(release.tag, targetAssetName)
         val directAlt = release.assetId?.let(ReleasePolicy::assetApi)
 
         fun runDirect(verifyHere: Boolean): ByteArray {

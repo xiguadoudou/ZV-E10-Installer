@@ -37,7 +37,7 @@ internal class VersionCatalog private constructor(private val rows: Map<String, 
     fun identify(sha: String, current: PluginRelease? = null): String? {
         if (!hash.matches(sha)) return null
         val known = rows[sha].orEmpty()
-        val live = if (current?.sha256 == sha) listOf(Entry(current.tag, "中文完整版")) else emptyList()
+        val live = if (current?.sha256 == sha) listOf(Entry(current.tag, current.edition.shortLabel)) else emptyList()
         val group = (known + live).distinct().groupBy { it.edition }
         if (group.isEmpty()) return null
         return group.entries.joinToString("，") { (edition, items) ->
@@ -84,7 +84,14 @@ internal class VersionCatalog private constructor(private val rows: Map<String, 
                 val build = builds[fields[2]] ?: continue
                 add(fields[0], fields[1], language + build)
             }
-            for ((sha, tag) in history) if (tag is String) add(sha, tag, "中文完整版")
+            for ((sha, raw) in history) {
+                if (raw is String) {
+                    val parts = raw.split('|', limit = 2)
+                    val tag = parts[0]
+                    val ed = parts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: "中文完整版"
+                    add(sha, tag, ed)
+                }
+            }
             return VersionCatalog(rows)
         }
 
@@ -102,7 +109,7 @@ internal class VersionCatalog private constructor(private val rows: Map<String, 
         fun rememberVerified(context: Context, release: PluginRelease) {
             runCatching {
                 context.getSharedPreferences(HISTORY, Context.MODE_PRIVATE).edit()
-                    .putString(release.sha256, release.tag).apply()
+                    .putString(release.sha256, "${release.tag}|${release.edition.shortLabel}").apply()
             }
         }
     }

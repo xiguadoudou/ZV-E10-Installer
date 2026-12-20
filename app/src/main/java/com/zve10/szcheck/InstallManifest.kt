@@ -54,6 +54,12 @@ data class InstallManifest(
         return parsed.first == supportedPluginMajor
     }
 
+    fun assetNameFor(edition: PluginEdition): String = when (edition) {
+        PluginEdition.FULL -> assetName
+        PluginEdition.LITE -> if ("-full-" in assetName) assetName.replace("-full-", "-lite-") else edition.assetName
+        PluginEdition.CUSTOM -> edition.assetName
+    }
+
     companion object {
         const val SUPPORTED_SCHEMA_VERSION = 1
         const val REMOTE_URL = "https://raw.githubusercontent.com/xiguadoudou/ZV-E10-Installer/main/manifest.json"

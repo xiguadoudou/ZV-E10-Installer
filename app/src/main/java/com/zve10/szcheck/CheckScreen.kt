@@ -38,6 +38,9 @@ private val Phase.isResult get() = this == Phase.PASSED || this == Phase.STOPPED
 fun CheckScreen(
     state: CheckUi,
     onSelectMode: (InstallMode) -> Unit,
+    onSelectPluginEdition: (PluginEdition) -> Unit = {},
+    onImportCustomPlugin: () -> Unit = {},
+    onClearCustomPlugin: () -> Unit = {},
     onSelectDownloadMode: (DownloadMode) -> Unit,
     onCustomMirrorChange: (String) -> Unit,
     onRefreshEnv: () -> Unit,
@@ -117,6 +120,9 @@ fun CheckScreen(
                         HomeContent(
                             state = state,
                             onSelectMode = onSelectMode,
+                            onSelectPluginEdition = onSelectPluginEdition,
+                            onImportCustomPlugin = onImportCustomPlugin,
+                            onClearCustomPlugin = onClearCustomPlugin,
                             onSelectDownloadMode = onSelectDownloadMode,
                             onCustomMirrorChange = onCustomMirrorChange,
                             onRefreshEnv = onRefreshEnv,
@@ -206,6 +212,9 @@ private fun Header(state: CheckUi) {
 private fun HomeContent(
     state: CheckUi,
     onSelectMode: (InstallMode) -> Unit,
+    onSelectPluginEdition: (PluginEdition) -> Unit,
+    onImportCustomPlugin: () -> Unit,
+    onClearCustomPlugin: () -> Unit,
     onSelectDownloadMode: (DownloadMode) -> Unit,
     onCustomMirrorChange: (String) -> Unit,
     onRefreshEnv: () -> Unit,
@@ -313,6 +322,16 @@ private fun HomeContent(
     }
 
     // Mode selection header + refresh
+    PluginEditionCard(
+        selected = state.pluginEdition,
+        customPlugin = state.customPlugin,
+        customError = state.customPluginError,
+        onSelect = onSelectPluginEdition,
+        onOpenUpstreamBuilder = { onOpenUrl(CustomPluginStore.UPSTREAM_CUSTOM_BUILD_URL) },
+        onImportCustom = onImportCustomPlugin,
+        onClearCustom = onClearCustomPlugin
+    )
+
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("选择刷入方式（优先 Shizuku）", fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         TextButton(onClick = onRefreshEnv, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
@@ -925,6 +944,142 @@ private fun LiveGuidance(phase: Phase, inspectOnly: Boolean, mode: InstallMode) 
 }
 
 @Composable
+private fun PluginEditionCard(
+    selected: PluginEdition,
+    customPlugin: CustomPluginMeta?,
+    customError: String?,
+    onSelect: (PluginEdition) -> Unit,
+    onOpenUpstreamBuilder: () -> Unit,
+    onImportCustom: () -> Unit,
+    onClearCustom: () -> Unit
+) {
+    Surface(shape = cardShape, color = Color.White) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("选择插件版本", fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(
+                    selected.badge,
+                    color = palette.onPrimaryContainer,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .background(palette.primaryContainer, CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    PluginEdition.FULL to "完整版",
+                    PluginEdition.LITE to "精简版",
+                    PluginEdition.CUSTOM to "自选功能"
+                ).forEach { (ed, shortTitle) ->
+                    val active = ed == selected
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (active) palette.primaryContainer else palette.background,
+                        border = BorderStroke(
+                            if (active) 1.5.dp else 1.dp,
+                            if (active) palette.primary else palette.outlineVariant
+                        ),
+                        modifier = Modifier.weight(1f).clickable { onSelect(ed) }
+                    ) {
+                        Column(
+                            Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                shortTitle,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (active) palette.onPrimaryContainer else palette.onSurface
+                            )
+                            Text(
+                                when (ed) {
+                                    PluginEdition.FULL -> "全 18 项功能"
+                                    PluginEdition.LITE -> "LUT · Fn 原厂"
+                                    PluginEdition.CUSTOM -> "导入 .so/.zip"
+                                },
+                                fontSize = 11.sp,
+                                color = if (active) palette.onPrimaryContainer else palette.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                selected.desc,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                color = palette.onSurfaceVariant
+            )
+            if (selected == PluginEdition.CUSTOM) {
+                Surface(shape = RoundedCornerShape(12.dp), color = palette.background) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (customPlugin != null) {
+                            Text(
+                                "已通过 ABI 校验 · ${customPlugin.fileName}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.primary
+                            )
+                            Text(
+                                "大小 ${customPlugin.sizeMb} · SHA-256 ${customPlugin.shortHash}…",
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = palette.onSurfaceVariant
+                            )
+                        } else {
+                            Text(
+                                "步骤：1) 打开上游 GitHub Actions「Custom Plugin Build」勾选模块并下载产出的 .zip 或 .so；2) 点下方导入，自动做 ARMv7/GLIBC 安全校验。",
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                color = palette.onSurfaceVariant
+                            )
+                        }
+                        if (!customError.isNullOrBlank()) {
+                            Text(
+                                "导入未通过：$customError",
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = Color(0xFF8C1D18),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onImportCustom,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Text(if (customPlugin != null) "更换 .so / .zip" else "导入本地 .so / .zip", fontSize = 13.sp, maxLines = 1)
+                            }
+                            if (customPlugin != null) {
+                                OutlinedButton(
+                                    onClick = onClearCustom,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Text("清除", fontSize = 13.sp)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = onOpenUpstreamBuilder,
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                                ) {
+                                    Text("前往上游自选构建", fontSize = 13.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SdToolsContent(
     state: CheckUi,
     onPickSdRoot: () -> Unit,
@@ -1142,12 +1297,18 @@ private fun ActionBar(
                         Text("返回首页", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     }
                     else -> {
+                        val customMissing = state.pluginEdition == PluginEdition.CUSTOM && state.customPlugin == null
+                        val installLabel = when (state.pluginEdition) {
+                            PluginEdition.FULL -> "安装 / 升级插件（完整版）"
+                            PluginEdition.LITE -> "安装 / 升级插件（精简版）"
+                            PluginEdition.CUSTOM -> if (customMissing) "请先在上方导入自定义 .so" else "刷入自选定制插件"
+                        }
                         Button(
                             onClick = onInstall,
-                            enabled = !state.pendingReview && !(state.mode == InstallMode.ROOT && !state.env.isArm64),
+                            enabled = !state.pendingReview && !customMissing && !(state.mode == InstallMode.ROOT && !state.env.isArm64),
                             modifier = btn, shape = shape
                         ) {
-                            Text("安装 / 升级最新插件", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Text(installLabel, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
