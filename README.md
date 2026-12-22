@@ -8,12 +8,12 @@
 手机 OTG 直连安装、更新与管理 **Sony ZV-E10（第一代，固件 2.02 / 2.03）** 的 [ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) 插件，**无需电脑**，支持 **Shizuku 免 Root** 与 **Root** 双模式。
 
 > [!TIP]
-> ### 立即下载（当前最新版：v1.1.2 · 全新机自动清 WBI 快照 + 一键退出 snapshot）
+> ### 立即下载（当前最新版：v1.2.0 · 新增滤镜包 & 姿势线稿一键写入 SD 卡）
 > | 下载方式 | 链接 | 说明 |
 > | :--- | :--- | :--- |
 > | **GitHub Releases（推荐）** | [前往下载最新版 APK](https://github.com/xiguadoudou/ZV-E10-Installer/releases/latest) | 始终指向最新正式版与更新日志 |
-> | **v1.1.2 APK 官方直链** | [ZV-E10-Installer-1.1.2.apk](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.1.2/ZV-E10-Installer-1.1.2.apk) | 约 22.2 MB · [SHA-256 校验文件](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.1.2/ZV-E10-Installer-1.1.2-SHA256.txt) |
-> | **国内加速镜像直链** | [通过 ghfast.top 下载 v1.1.2](https://ghfast.top/https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.1.2/ZV-E10-Installer-1.1.2.apk) | GitHub 访问较慢时使用（v1.0.8+ 支持在 App 内直接镜像自更新） |
+> | **v1.2.0 APK 官方直链** | [ZV-E10-Installer-1.2.0.apk](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.2.0/ZV-E10-Installer-1.2.0.apk) | 约 22.3 MB · [SHA-256 校验文件](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.2.0/ZV-E10-Installer-1.2.0-SHA256.txt) |
+> | **国内加速镜像直链** | [通过 ghfast.top 下载 v1.2.0](https://ghfast.top/https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.2.0/ZV-E10-Installer-1.2.0.apk) | GitHub 访问较慢时使用（v1.0.8+ 支持在 App 内直接镜像自更新） |
 
 ---
 
@@ -24,7 +24,8 @@
 - **三大核心操作**：
   1. **完整版 / 精简版 / 自选定制版自由选**：首页可直接切换上游 **中文完整版**（全 18 项功能）、**中文精简版**（仅 LUT + 校色 + 触控，Fn 原厂）或 **导入本地自定义 `.so` / `.zip`**（强制过 ARMv7 / GLIBC ABI 校验），Shizuku 与 Root 双模式通用。
   2. **只读状态体检**：不下载、不写入，快速读取机身固件、`dmode`、`warm.mode`、`preload` 与当前已装插件版本。
-  3. **关闭 / 卸载插件（SD 卡工具 + USB 直连还原）**：底部直达入口，无需 Shizuku / Root 即可一键在相机 SD 卡根目录写入 `ZVP_OFF`（临时关闭）或 `ZVP_UNINSTALL`（彻底卸载）并附完整操作步骤，支持一键删除清理这两个标记文件，同时保留 USB 直连恢复原厂 `dmode=3`。
+  3. **滤镜包 & 姿势线稿一键写入 SD 卡**：底栏直达「滤镜/姿势」，无需 Shizuku / Root，支持走镜像源一键下载上游官方滤镜包（`/ZVP/*.zplook`）与官方/社区姿势线稿包（`/ZVP/POSES/*.zppose`），也支持多选导入本地 `.zplook` / `.zppose` / `.png` / `.jpg` 并随时管理删除。
+  4. **关闭 / 卸载插件（SD 卡工具 + USB 直连还原）**：底部直达入口，无需 Shizuku / Root 即可一键在相机 SD 卡根目录写入 `ZVP_OFF`（临时关闭）或 `ZVP_UNINSTALL`（彻底卸载）并附完整操作步骤，支持一键删除清理这两个标记文件，同时保留 USB 直连恢复原厂 `dmode=3`、恢复暖启动与一键清除 WBI 快照。
 - **国内镜像加速下载**：内置 `ghfast.top` / `gh-proxy.com` / `ghproxy.net` / `hk.gh-proxy.com` 及自定义 `https://` 镜像，**元数据与 SHA-256 始终核对 GitHub 官方来源**，保证文件安全。
 - **云端动态规则同步**：通过声明式 [manifest.json](manifest.json) 与上游发布监听自动跟进新版本；常规 `v1.x` 插件无需重装 App 即可直接识别，遇到 `v2.0+` 或结构大改动自动安全拦截。
 

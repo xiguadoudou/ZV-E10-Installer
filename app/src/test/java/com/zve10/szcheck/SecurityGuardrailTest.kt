@@ -505,4 +505,59 @@ class SecurityGuardrailTest {
             }
         }
     }
+
+    @Test
+    fun sdAssetManagerValidatesHeadersAndFallsBackAcrossMirrors() {
+        val validLut = "ZPLOOK01".toByteArray(Charsets.US_ASCII) + ByteArray(64)
+        val validPose = ("ZPPOS01".toByteArray(Charsets.US_ASCII) + byteArrayOf(0)) + ByteArray(64)
+        val validPng = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47) + ByteArray(64)
+        val htmlErr = "<html><body>502 Bad Gateway</body></html>".toByteArray(Charsets.UTF_8)
+
+        // Valid headers pass
+        SdAssetManager.validateBytes(SdAssetKind.LUT, "demo.zplook", validLut)
+        SdAssetManager.validateBytes(SdAssetKind.POSE, "demo.zppose", validPose)
+        SdAssetManager.validateBytes(SdAssetKind.POSE, "demo.png", validPng)
+
+        // Corrupt / HTML / wrong extension rejected
+        org.junit.Assert.assertThrows(ReleaseProblem::class.java) {
+            SdAssetManager.validateBytes(SdAssetKind.LUT, "demo.zplook", htmlErr)
+        }
+        org.junit.Assert.assertThrows(ReleaseProblem::class.java) {
+            SdAssetManager.validateBytes(SdAssetKind.POSE, "demo.zppose", htmlErr)
+        }
+        org.junit.Assert.assertThrows(ReleaseProblem::class.java) {
+            SdAssetManager.validateBytes(SdAssetKind.LUT, "wrong.bin", validLut)
+        }
+
+        // Mirror fallback rejects corrupted mirror response and succeeds on healthy mirror
+        fun fakeConn(u: java.net.URL, code: Int, body: ByteArray): javax.net.ssl.HttpsURLConnection =
+            object : javax.net.ssl.HttpsURLConnection(u) {
+                override fun connect() {}
+                override fun disconnect() {}
+                override fun usingProxy() = false
+                override fun getCipherSuite() = "TLS_AES_128_GCM_SHA256"
+                override fun getLocalCertificates() = null
+                override fun getServerCertificates() = null
+                override fun getResponseCode() = code
+                override fun getInputStream() = java.io.ByteArrayInputStream(body)
+            }
+
+        val pack = SdAssetManager.OFFICIAL_POSE_PACKS.first()
+        val hits = mutableListOf<String>()
+        val (bytes, via) = SdAssetManager.downloadPack(
+            pack = pack,
+            mode = DownloadMode.MIRROR_FIRST,
+            customMirror = "https://bad-mirror.example/"
+        ) { u ->
+            hits.add(u.toString())
+            when {
+                u.toString().startsWith("https://bad-mirror.example/") -> fakeConn(u, 200, htmlErr)
+                u.toString().startsWith("https://ghfast.top/") -> fakeConn(u, 200, validPose)
+                else -> fakeConn(u, 502, ByteArray(0))
+            }
+        }
+        assertTrue(bytes.contentEquals(validPose))
+        assertEquals("ghfast.top", via)
+        assertTrue(hits.first().startsWith("https://bad-mirror.example/"))
+    }
 }

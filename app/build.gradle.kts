@@ -13,8 +13,8 @@ android {
         applicationId = "com.zve10.szcheck"
         minSdk = 26
         targetSdk = 34
-        versionCode = 31
-        versionName = "1.1.2"
+        versionCode = 32
+        versionName = "1.2.0"
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
 
     }
