@@ -70,6 +70,7 @@ fun CheckScreen(
     onDeleteSdFlags: () -> Unit = {},
     onConfirmInstall: () -> Unit,
     onDeclineInstall: () -> Unit,
+    onConfirmManualEject: () -> Unit = {},
     onStop: () -> Unit,
     onHome: () -> Unit,
     onRestoreUsb: () -> Unit,
@@ -187,7 +188,8 @@ fun CheckScreen(
                             onDropWbiSnapshot = {
                                 onHome()
                                 onDropWbiSnapshot()
-                            }
+                            },
+                            onConfirmManualEject = onConfirmManualEject
                         )
                     }
                     if (state.logs.isNotEmpty()) {
@@ -208,6 +210,7 @@ private fun Header(state: CheckUi) {
                 palette.primaryContainer, palette.onPrimaryContainer
             )
             InstallMode.ROOT -> Triple("Root · 1.3.3", Color(0xFFFFE3CC), Color(0xFF692D0D))
+            InstallMode.MANUAL -> Triple("免权限 · 手动弹出", Color(0xFFFFE8BB), Color(0xFF613607))
         }
         state.env.cameraPid == SERVICE -> Triple("0336 已直连", palette.primaryContainer, palette.onPrimaryContainer)
         state.env.shizuku.ready -> Triple("Shizuku 已就绪", palette.primaryContainer, palette.onPrimaryContainer)
@@ -216,8 +219,8 @@ private fun Header(state: CheckUi) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.weight(1f)) {
             Text(
-                "ZV-E10  ·  v${BuildConfig.VERSION_NAME}",
-                color = palette.primary, fontFamily = FontFamily.Monospace, fontSize = 14.sp, fontWeight = FontWeight.Bold
+                "ZV-E10  ·  v${BuildConfig.VERSION_NAME}  ·  by xiguadoudou",
+                color = palette.primary, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.Bold
             )
             Text(
                 when {
@@ -228,7 +231,11 @@ private fun Header(state: CheckUi) {
                     state.restoreWarmBootOnly -> "恢复原厂暖启动"
                     state.dropSnapshotOnly -> "清除 WBI 快照"
                     state.inspectOnly -> "机内插件检查"
-                    else -> "插件安装 · ${if (state.mode == InstallMode.SHIZUKU) "Shizuku" else "Root"}"
+                    else -> "插件安装 · ${when (state.mode) {
+                        InstallMode.SHIZUKU -> "Shizuku"
+                        InstallMode.ROOT -> "Root"
+                        InstallMode.MANUAL -> "免权限"
+                    }}"
                 },
                 fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold
             )
@@ -417,24 +424,54 @@ private fun HomeContent(
         onClick = { onSelectMode(InstallMode.ROOT) }
     )
 
+    // Mode 3: No-permission manual eject (not recommended; emergency fallback)
+    val manualSelected = state.mode == InstallMode.MANUAL
+    ModeCard(
+        selected = manualSelected,
+        title = "方式三：免权限模式（手动弹出）",
+        tag = "不推荐 · 仅应急",
+        statusText = "无需 Shizuku / Root",
+        statusOk = false,
+        bullets = listOf(
+            "完全不需要 Shizuku 或 Root，任何支持 OTG 的安卓机均可尝试（32/64 位通用）",
+            "⚠️ 为什么不推荐：无法自动弹出 SD 卡，中途必须由你手动去通知栏/设置点击「弹出」；若误拔线或未弹出强行继续有损卡风险，请优先使用方式一"
+        ),
+        onClick = { onSelectMode(InstallMode.MANUAL) }
+    )
+
     // Mode-specific prep guide
     Surface(shape = cardShape, color = Color.White) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                if (state.mode == InstallMode.SHIZUKU) "Shizuku 模式 · 快速步骤" else "Root 模式 · 快速步骤",
+                when (state.mode) {
+                    InstallMode.SHIZUKU -> "方式一（Shizuku）· 快速步骤"
+                    InstallMode.ROOT -> "方式二（Root）· 快速步骤"
+                    InstallMode.MANUAL -> "方式三（免权限手动弹出）· 完整分步流程"
+                },
                 fontSize = 15.sp, fontWeight = FontWeight.Bold
             )
-            val steps = if (state.mode == InstallMode.SHIZUKU) listOf(
-                "无线调试启动 Shizuku；相机插卡开机、USB 选「大容量存储」，暂不插线。",
-                "点下方开始，先检权限并核对最新插件，看到提示再插 OTG 线。",
-                "依次允许 0d95 与 0336 两次 USB 授权，核对版本后确认写入。",
-                "完成后安全弹出存储，关机取电池 ≥ 5 秒冷启动，开机按 C1。"
-            ) else listOf(
-                "开启 OTG、关闭相册/文件管理器；相机开机设为「大容量存储」，暂不插线。",
-                "点下方开始并允许 Root，看到提示再插 OTG 线（不挂载磁盘）。",
-                "核对固件与版本后确认写入，等待最终校验并恢复手机设置。",
-                "完成后安全断线，关机取电池 ≥ 5 秒冷启动，开机按 C1。"
-            )
+            val steps = when (state.mode) {
+                InstallMode.SHIZUKU -> listOf(
+                    "无线调试启动 Shizuku；相机插卡开机、USB 选「大容量存储」，暂不插线。",
+                    "点下方开始，先检权限并核对最新插件，看到提示再插 OTG 线。",
+                    "依次允许 0d95 与 0336 两次 USB 授权，核对版本后确认写入。",
+                    "完成后安全弹出存储，正常关机并取电池 ≥ 10 秒冷启动，插卡开机按 C1。"
+                )
+                InstallMode.ROOT -> listOf(
+                    "开启 OTG、关闭相册/文件管理器；相机开机设为「大容量存储」，暂不插线。",
+                    "点下方开始并允许 Root，看到提示再插 OTG 线（不挂载磁盘）。",
+                    "核对固件与版本后确认写入，等待最终校验并恢复手机设置。",
+                    "完成后安全断线，正常关机并取电池 ≥ 10 秒冷启动，插卡开机按 C1。"
+                )
+                InstallMode.MANUAL -> listOf(
+                    "【接线前准备】相机插好 SD 卡并开机，进入菜单把「USB 连接」设为「大容量存储」，暂时不要插 OTG 线。",
+                    "【检查并接线】点击底部「安装 / 升级插件」，等待 App 校验/下载完插件并出现「现在可以连接相机」提示后，再插上 OTG 数据线。",
+                    "【第 1 次 USB 授权】手机弹出 054c:0d95 的 USB 访问权限弹窗时点「允许」。",
+                    "【手动安全弹出（最关键，切勿拔线！）】看到「请手动安全弹出相机存储」提示后，保持数据线不断开，下拉手机通知栏（或进入「设置 → 存储」）点击相机 U 盘的「弹出 / 卸载」，然后切回本应用（检测到卸载会自动进入下一步）。",
+                    "【第 2 次 USB 授权与写入】相机自动切为 0336 服务模式并弹出第 2 次 USB 授权弹窗，点「允许」→ 核对机身固件与版本，勾选风险提示后点确认开始写入（期间切勿切后台、锁屏或拔线）。",
+                    "【冷启动生效】看到「安装校验通过」后，若手机重新挂载了存储请先安全弹出；先拨相机电源开关正常关机（等红灯灭后再等 15 秒），拔线取出电池 ≥ 10 秒，装回电池并插好 SD 卡开机，拍摄界面按 C1 呼出菜单。"
+                )
+            }
             steps.forEachIndexed { idx, s ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${idx + 1}.", color = palette.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -462,6 +499,19 @@ private fun HomeContent(
     )
 
     ModeComparisonCard()
+
+    Row(
+        Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.Center
+    ) {
+        TextButton(onClick = { onOpenUrl("https://github.com/xiguadoudou/ZV-E10-Installer") }) {
+            Text(
+                "Made by xiguadoudou · GitHub 开源仓库",
+                fontSize = 12.sp,
+                color = palette.onSurfaceVariant
+            )
+        }
+    }
 }
 
 @Composable
@@ -645,19 +695,18 @@ private fun ModeComparisonCard() {
                 Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("两种刷入方式有什么区别？", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("三种刷入方式有什么区别？", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 Text(if (expanded) "收起" else "展开", color = palette.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
             if (expanded) {
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 val rows = listOf(
-                    "权限要求" to "Shizuku（免 Root，无线调试） vs Root（Magisk/KSU/APatch）",
-                    "底层引擎" to "纯 Kotlin + UsbManager vs 1.3.3 Python + libusb",
-                    "SD 卡处理" to "挂载后自动安全弹出 vs 写入忽略规则禁止挂载",
-                    "USB 授权弹窗" to "2 次系统弹窗（0d95/0336） vs 无需弹窗",
-                    "是否需插卡" to "需保留 SD 卡 vs 可不插卡（冷启动验证需插卡）",
-                    "架构支持" to "32/64 位通用 vs 仅 arm64-v8a",
-                    "真机验证" to "Android 17 + ZV-E10 2.03 已实测 vs 沿用 1.3.3 方案"
+                    "推荐程度" to "方式一（推荐） > 方式二（有 Root 可用） > 方式三（不推荐，仅应急）",
+                    "权限要求" to "方式一：Shizuku 无线调试｜方式二：Root｜方式三：无需任何权限",
+                    "SD 卡处理" to "方式一：自动安全弹出｜方式二：屏蔽挂载｜方式三：需你手动去通知栏/设置点弹出",
+                    "USB 授权弹窗" to "方式一/三：2 次系统弹窗（0d95 / 0336）｜方式二：无需弹窗",
+                    "安全护栏" to "三者进入 0336 后使用同一套校验逻辑（基线字节 / ELF ABI / 1 字节冷启 / 回读校验）",
+                    "架构支持" to "方式一/三：32/64 位通用｜方式二：仅 arm64-v8a"
                 )
                 rows.forEach { (k, v) ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -692,11 +741,13 @@ private fun SessionContent(
     onSwitchModeAndHome: (InstallMode) -> Unit,
     onInspect: () -> Unit,
     onRestoreUsb: () -> Unit,
-    onDropWbiSnapshot: () -> Unit = {}
+    onDropWbiSnapshot: () -> Unit = {},
+    onConfirmManualEject: () -> Unit = {}
 ) {
     StatusBanner(state)
 
     when {
+        state.phase == Phase.MANUAL_EJECT -> ManualEjectCard(state, onConfirmManualEject)
         state.phase == Phase.INST_READY -> ConfirmCard(state)
         state.phase == Phase.PASSED -> {
             SuccessCard(state)
@@ -744,7 +795,7 @@ private fun StatusBanner(state: CheckUi) {
         Phase.INST_PLUGIN -> 2 to "检查最新插件"
         Phase.ROOT_PREPARE -> 2 to "准备 Root 工具"
         Phase.CONNECT -> 3 to "等待接线"
-        Phase.USB, Phase.VOLUME, Phase.EJECT, Phase.VERIFY, Phase.QUERY -> 4 to "安全弹出存储"
+        Phase.USB, Phase.VOLUME, Phase.MANUAL_EJECT, Phase.EJECT, Phase.VERIFY, Phase.QUERY -> 4 to "安全弹出存储"
         Phase.INST_SWITCH -> 5 to "切换服务模式（0336）"
         Phase.INST_SVC_WAIT, Phase.INST_SVC_AUTH -> 6 to "等待 0336 与授权"
         Phase.INST_SENSER_AUTH -> 7 to "0336 服务认证"
@@ -779,6 +830,45 @@ private fun StatusBanner(state: CheckUi) {
             if (state.running && !state.phonePlugin.isNullOrBlank()) {
                 HorizontalDivider(color = Color.White.copy(alpha = .2f))
                 Text(state.phonePlugin, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManualEjectCard(state: CheckUi, onConfirmManualEject: () -> Unit) {
+    Surface(shape = cardShape, color = Color.White, border = BorderStroke(1.5.dp, Color(0xFFE0B46A))) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("手动弹出操作指引（切勿拔线！）", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF613607))
+            HorizontalDivider()
+            val guideSteps = listOf(
+                "保持 OTG 数据线插着不要拔，相机保持开机。",
+                "下拉手机通知栏，找到「USB 存储设备 / 相机 SD 卡」通知，点击「弹出 / 卸载」（若通知栏没有，请进入手机「设置 → 存储」点弹出；这一步允许切去系统设置，App 不会中断）。",
+                "弹出完成后返回本应用：一旦检测到相机外接存储已卸载，App 会自动进入下一步并切换至 0336 服务模式。"
+            )
+            guideSteps.forEachIndexed { i, step ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${i + 1}.", fontWeight = FontWeight.Bold, color = Color(0xFF613607), fontSize = 13.sp)
+                    Text(step, fontSize = 13.sp, lineHeight = 19.sp, color = palette.onSurfaceVariant)
+                }
+            }
+            if (state.manualEjectStatus.isNotBlank()) {
+                Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFFFF3DC)) {
+                    Text(
+                        "当前检测状态：${state.manualEjectStatus}",
+                        fontSize = 12.sp, lineHeight = 18.sp, color = Color(0xFF613607), fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.fillMaxWidth().padding(10.dp)
+                    )
+                }
+            }
+            if (state.manualEjectCanProceed) {
+                Button(
+                    onClick = onConfirmManualEject,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8C5311))
+                ) {
+                    Text("我已在系统安全弹出存储，继续切换 0336", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
@@ -986,11 +1076,14 @@ private fun LiveGuidance(phase: Phase, inspectOnly: Boolean, mode: InstallMode) 
         Phase.ROOT_AUTH -> "在 Root 管理器（Magisk/KSU/APatch）弹窗中允许本应用。暂时不要接线。"
         Phase.INST_PLUGIN -> "正在核对 GitHub 最新正式版，仅首次、更新或缓存损坏时下载。"
         Phase.ROOT_PREPARE -> "正在校验内置 Python/libusb 工具包（首次解压可能需要几秒）。暂时不要接线。"
-        Phase.CONNECT -> if (mode == InstallMode.SHIZUKU)
-            "保持插卡、相机设为「大容量存储」并开机，连接 OTG 线。不要打开卡内文件。"
-        else "相机设为「大容量存储」并开机，连接 OTG 线。Root 模式会自动屏蔽系统挂载磁盘。"
+        Phase.CONNECT -> when (mode) {
+            InstallMode.SHIZUKU -> "保持插卡、相机设为「大容量存储」并开机，连接 OTG 线。不要打开卡内文件。"
+            InstallMode.MANUAL -> "相机插卡设为「大容量存储」并开机，连接 OTG 线。稍后允许第 1 次 USB 授权并按提示手动弹出存储。"
+            InstallMode.ROOT -> "相机设为「大容量存储」并开机，连接 OTG 线。Root 模式会自动屏蔽系统挂载磁盘。"
+        }
         Phase.USB, Phase.INST_SVC_AUTH -> "核对 Android 系统 USB 弹窗中的设备与应用，点「允许」并保持前台，无需拔线。"
         Phase.VOLUME, Phase.EJECT, Phase.VERIFY -> "保持前台与接线，等待存储空闲并完成安全弹出。"
+        Phase.MANUAL_EJECT -> "切勿拔线！请下拉通知栏或进「设置 → 存储」点击相机 U 盘的「弹出 / 卸载」，完成后返回本应用。"
         Phase.INST_SWITCH -> "正在切换相机至 0336 服务模式，设备短暂消失属正常现象，请勿拔线。"
         Phase.INST_SVC_WAIT -> "等待相机以 0336 重新枚举，保持原线不动。"
         Phase.INST_SENSER_AUTH -> "正在完成 0336 服务模式三轮认证与健康检查，请保持接线。"
@@ -1634,6 +1727,7 @@ private fun ActionBar(
     onCloseSdAssets: () -> Unit,
     onConfirmInstall: () -> Unit,
     onDeclineInstall: () -> Unit,
+    onConfirmManualEject: () -> Unit = {},
     onStop: () -> Unit,
     onHome: () -> Unit,
     onRestoreUsb: () -> Unit

@@ -114,6 +114,7 @@ class MainActivity : ComponentActivity() {
                 onDeleteSdFlags = model::deleteAllSdFlags,
                 onConfirmInstall = model::confirmInstall,
                 onDeclineInstall = model::declineInstall,
+                onConfirmManualEject = model::confirmManualEject,
                 onStop = model::stop,
                 onHome = model::home,
                 onRestoreUsb = model::restoreUsbRules,
@@ -792,8 +793,10 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
             resultJob = null
             observer = ResultObserver()
             val app = getApplication<Application>()
-            // Stock rollback, warm-boot restore & WBI drop use the Shizuku pure-Kotlin engine.
-            val mode = if (rollbackOnly || restoreWarmBootOnly || dropSnapshotOnly) InstallMode.SHIZUKU else ui.value.mode
+            // Stock rollback, warm-boot restore & WBI drop use the pure-Kotlin engine (keep MANUAL if chosen).
+            val mode = if (rollbackOnly || restoreWarmBootOnly || dropSnapshotOnly) {
+                if (ui.value.mode == InstallMode.MANUAL) InstallMode.MANUAL else InstallMode.SHIZUKU
+            } else ui.value.mode
             val edition = ui.value.pluginEdition
             val dlMode = ui.value.downloadMode
             val customMirror = ui.value.customMirror
@@ -805,7 +808,11 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                 RunAction.RESTORE_WARMBOOT -> "恢复原厂暖启动"
                 RunAction.DROP_WBI_SNAPSHOT -> "清除 WBI 暖启动快照"
             }
-            val engineLabel = if (mode == InstallMode.SHIZUKU) "Shizuku" else "Root-1.3.3"
+            val engineLabel = when (mode) {
+                InstallMode.SHIZUKU -> "Shizuku"
+                InstallMode.ROOT -> "Root-1.3.3"
+                InstallMode.MANUAL -> "免权限手动弹出"
+            }
             val prefix = "ZV-E10 插件安装器 ${BuildConfig.VERSION_NAME} · $engineLabel · $modeLabel · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}"
             val front = { synchronized(lock) { inFront && id == generation } }
 
@@ -823,8 +830,16 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                 dropSnapshotOnly = dropSnapshotOnly,
                 pendingReview = ui.value.pendingReview,
                 restoreNeeded = ui.value.restoreNeeded,
-                phase = if (mode == InstallMode.SHIZUKU) Phase.SHIZUKU else Phase.ROOT_AUTH,
-                title = if (mode == InstallMode.SHIZUKU) "正在检查 Shizuku 权限" else "正在检测 Root 权限",
+                phase = when (mode) {
+                    InstallMode.SHIZUKU -> Phase.SHIZUKU
+                    InstallMode.ROOT -> Phase.ROOT_AUTH
+                    InstallMode.MANUAL -> Phase.INST_PLUGIN
+                },
+                title = when (mode) {
+                    InstallMode.SHIZUKU -> "正在检查 Shizuku 权限"
+                    InstallMode.ROOT -> "正在检测 Root 权限"
+                    InstallMode.MANUAL -> "免权限模式 · 准备中"
+                },
                 logs = listOf(prefix)
             )
 
@@ -847,7 +862,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                     }
                     return@launch
                 }
-                if (mode == InstallMode.SHIZUKU) {
+                if (mode == InstallMode.SHIZUKU || mode == InstallMode.MANUAL) {
                     val keys = SenserKeys.load(app)
                     val payload = CamSession.loadPayload(app)
                     val runner = InstallRun(
@@ -863,6 +878,7 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                         catalog = catalog,
                         manifest = manifest,
                         backupDir = runCatching { File(app.noBackupFilesDir, "kemco_backup") }.getOrNull(),
+                        manualEject = mode == InstallMode.MANUAL,
                         suFound = env.suFound,
                         front = front,
                         clock = SystemClock::elapsedRealtime,
@@ -974,6 +990,12 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
         synchronized(lock) {
             activeShizuku?.decline()
             activeRoot?.decline()
+        }
+    }
+
+    fun confirmManualEject() {
+        synchronized(lock) {
+            activeShizuku?.confirmManualEject()
         }
     }
 

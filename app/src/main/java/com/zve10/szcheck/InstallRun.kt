@@ -39,6 +39,7 @@ internal class InstallRun(
     private val catalog: VersionCatalog,
     private val manifest: InstallManifest = InstallManifest.DEFAULT,
     private val backupDir: java.io.File? = null,
+    private val manualEject: Boolean = false,
     private val suFound: Boolean = false,
     private val front: () -> Boolean,
     private val clock: () -> Long,
@@ -46,6 +47,7 @@ internal class InstallRun(
     private val onFinish: (uncertain: Boolean, installed: PluginRelease?) -> Unit = { _, _ -> },
     private val emit: (CheckUi) -> Unit
 ) {
+    private val runMode get() = if (manualEject) InstallMode.MANUAL else InstallMode.SHIZUKU
     private val inspectOnly get() = action == RunAction.INSPECT
     private val rollbackOnly get() = action == RunAction.DISABLE_PRELOAD
     private val restoreWarmBootOnly get() = action == RunAction.RESTORE_WARMBOOT
@@ -53,17 +55,18 @@ internal class InstallRun(
     private val start = clock()
     private val rng = SecureRandom()
     private var ui = CheckUi(
-        mode = InstallMode.SHIZUKU,
+        mode = runMode,
         install = true,
         inspectOnly = inspectOnly,
         rollbackOnly = rollbackOnly,
         restoreWarmBootOnly = restoreWarmBootOnly,
         dropSnapshotOnly = dropSnapshotOnly,
-        phase = Phase.SHIZUKU,
-        title = "正在检查 Shizuku 权限",
+        phase = if (manualEject) Phase.INST_PLUGIN else Phase.SHIZUKU,
+        title = if (manualEject) "准备免权限连接" else "正在检查 Shizuku 权限",
         detail = ""
     )
     private var confirmation: CompletableDeferred<String?>? = null
+    @Volatile private var manualProceedConfirmed = false
     private var writing = false
     private var bridgeUsed = false
 
@@ -73,6 +76,10 @@ internal class InstallRun(
 
     fun decline() {
         confirmation?.complete(null)
+    }
+
+    fun confirmManualEject() {
+        manualProceedConfirmed = true
     }
 
     private fun log(message: String) {
@@ -307,6 +314,153 @@ internal class InstallRun(
         return dualChannelVerified
     }
 
+    private fun isVolumeActive(v: LocalVolume): Boolean =
+        v.external && v.state in setOf("mounted", "mounted_ro", "checking", "ejecting")
+
+    /**
+     * No-Shizuku / No-Root fallback path: guides the user to safely eject the camera's USB
+     * mass-storage volume manually via Android notification shade or Settings -> Storage,
+     * verifies via StorageManager that no removable volume remains mounted, and only then
+     * claims MSC interface 0 to switch 054c:0d95 -> 054c:0336.
+     */
+    internal suspend fun waitManualEject(node: Node) {
+        manualProceedConfirmed = false
+        show(
+            Phase.MANUAL_EJECT,
+            "请手动安全弹出相机存储（切勿拔线！）",
+            "下拉手机通知栏或进「设置 → 存储」点击相机 U 盘的「弹出 / 卸载」，完成后返回本应用。"
+        )
+        val begin = clock()
+        val end = begin + 180_000L // allow up to 3 minutes for user to navigate Settings
+        var sawActive = false
+        var cleanSince: Long? = null
+        var lastStatus = ""
+        while (clock() < end) {
+            currentCoroutineContext().ensureActive()
+            sameMsc(node)
+            val vols = runCatching { local() }.getOrElse { emptyList() }
+            val activeVols = vols.filter(::isVolumeActive)
+            val now = clock()
+            val elapsed = now - begin
+            if (activeVols.isNotEmpty()) {
+                sawActive = true
+                cleanSince = null
+                manualProceedConfirmed = false
+                val states = activeVols.joinToString(" / ") { it.state }
+                val st = "检测到相机外接存储仍在挂载（$states）。请勿拔线，去通知栏或「设置 → 存储」点「弹出」后返回本应用。"
+                if (st != lastStatus || ui.manualEjectCanProceed) {
+                    lastStatus = st
+                    ui = ui.copy(manualEjectStatus = st, manualEjectCanProceed = false)
+                    emit(ui)
+                }
+            } else if (sawActive) {
+                if (cleanSince == null) {
+                    cleanSince = now
+                    log("已检测到外接存储停止挂载，等待返回前台复核")
+                }
+                val settled = now - cleanSince >= 1500L
+                val st = if (!front()) {
+                    "已检测到存储安全卸载，请返回本应用继续切换服务模式。"
+                } else {
+                    "已确认外接存储卸载，正在复核稳定性…"
+                }
+                if (st != lastStatus || ui.manualEjectCanProceed) {
+                    lastStatus = st
+                    ui = ui.copy(manualEjectStatus = st, manualEjectCanProceed = false)
+                    emit(ui)
+                }
+                if (settled && front()) {
+                    // Final double check after a short pause
+                    pause(500)
+                    sameMsc(node)
+                    val recheck = runCatching { local() }.getOrElse { emptyList() }.filter(::isVolumeActive)
+                    if (recheck.isEmpty() && front()) {
+                        log("手动弹出复核通过 · Android 外接存储已完全卸载")
+                        ui = ui.copy(manualEjectStatus = "", manualEjectCanProceed = false)
+                        emit(ui)
+                        return
+                    }
+                    cleanSince = null
+                }
+            } else {
+                val canClick = elapsed >= 4500L && front()
+                val st = if (canClick) {
+                    "系统未上报已挂载的相机存储卷（可能您刚弹出完成，或本机型不向应用公开外接卷）。请务必先在通知栏/设置确认已点「弹出」，再点下方按钮继续。"
+                } else {
+                    "正在等待手机识别相机存储卷（${((4500L - elapsed + 999) / 1000).coerceAtLeast(1)} 秒）…"
+                }
+                if (st != lastStatus || ui.manualEjectCanProceed != canClick) {
+                    lastStatus = st
+                    ui = ui.copy(manualEjectStatus = st, manualEjectCanProceed = canClick)
+                    emit(ui)
+                }
+                if (canClick && manualProceedConfirmed) {
+                    foreground()
+                    sameMsc(node)
+                    val recheck = runCatching { local() }.getOrElse { emptyList() }.filter(::isVolumeActive)
+                    if (recheck.isNotEmpty()) {
+                        manualProceedConfirmed = false
+                        sawActive = true
+                        continue
+                    }
+                    log("用户已手动确认外接存储安全弹出（未见活动挂载卷），继续切换 0336")
+                    ui = ui.copy(manualEjectStatus = "", manualEjectCanProceed = false)
+                    emit(ui)
+                    return
+                }
+            }
+            pause(250)
+        }
+        throw LinkError("等待手动弹出超时（3 分钟）", "请确认已在手机通知栏或设置中安全弹出相机存储后重试。")
+    }
+
+    private suspend fun switchFromMscManual(node: Node): String? {
+        requestUsbPermission(
+            node = node,
+            granted = { mscPort.granted(node) },
+            request = { mscPort.request(node) },
+            stillPresent = { mscPort.devices().singleOrNull() == node },
+            title = "正在核对相机 · ${node.code}",
+            detail = "若 Android 请求 USB 访问权限，请点「允许」（第 1/2 次授权）。"
+        )
+        sameMsc(node)
+        mscPort.inspect(node, ::log)
+
+        waitManualEject(node)
+
+        var mscInfo: CameraInfo? = null
+        mscPort.openProbe(node).use { link ->
+            foreground()
+            sameMsc(node)
+            val preDriver = link.driver()
+            val driverOk = preDriver in setOf("usb-storage", "uas", "查询失败 errno=61")
+            if (!driverOk) {
+                throw LinkError("无法确认相机 USB 接口状态（$preDriver），已停止切换")
+            }
+            show(Phase.INST_SWITCH, "正在切换相机到服务模式（0336）", "保持原线不动。切换时设备短暂消失属正常现象，请勿拔线。")
+            mscInfo = runInquiryAndSwitch(
+                link = link,
+                expectedDriver = if (preDriver == "查询失败 errno=61") null else preDriver,
+                guard = { _ ->
+                    if (!front()) throw LinkError("切换期间已离开前台")
+                    sameMsc(node)
+                    val activeVols = runCatching { local() }.getOrElse { emptyList() }.filter(::isVolumeActive)
+                    if (activeVols.isNotEmpty()) {
+                        throw LinkError("检测到外接存储重新挂载，为防损卡已停止切换")
+                    }
+                },
+                log = ::log
+            )
+        }
+        mscInfo?.let {
+            ui = ui.copy(camera = it)
+            if (it.firmware !in setOf("2.02", "2.03") && !inspectOnly) {
+                log("提示：MSC 读取固件为 ${it.firmware}，进入服务模式后将再次以 /version.txt 核验")
+            }
+        }
+        return null
+    }
+
     private suspend fun switchFromMsc(node: Node): String? {
         requestUsbPermission(
             node = node,
@@ -496,11 +650,24 @@ internal class InstallRun(
             if (!senserPort.supported()) throw LinkError("手机未报告 USB Host 支持")
             log("安装清单 · v${manifest.manifestVersion}（${manifest.sourceLabel}）· 目标 ${manifest.targetPath}")
 
-            // 1. Check if 0336 is already attached; otherwise check Shizuku FIRST before downloading.
+            // 1. Check if 0336 is already attached; otherwise check Shizuku FIRST (unless manual no-permission mode).
             val existing = runCatching { senserPort.singleTarget() }.getOrNull()
             val alreadyService = existing?.pid == SERVICE
             if (alreadyService) {
-                log("检测到相机已处于 0336 服务模式，跳过 Shizuku 弹出")
+                log("检测到相机已处于 0336 服务模式，跳过弹出步骤")
+            } else if (manualEject) {
+                log("纯免权限模式（手动弹出）· 跳过 Shizuku 与 Root 检测")
+                if (existing != null || senserPort.allCount() > 0) {
+                    throw LinkError(
+                        "请先在未接线时开始",
+                        "若相机已连接（大容量存储模式），请先在手机通知栏安全弹出并拔线，再点击开始。"
+                    )
+                }
+                foreground()
+                val preVols = runCatching { local() }.getOrElse { emptyList() }.filter(::isVolumeActive)
+                if (preVols.isNotEmpty()) {
+                    throw LinkError("接线前已检测到其他外接存储", "请先安全弹出其他 U 盘/读卡器，只连接这台相机。")
+                }
             } else {
                 show(Phase.SHIZUKU, "正在检查 Shizuku 权限", "暂时不要接线。首次使用请允许 Shizuku 授权。")
                 if (existing != null || senserPort.allCount() > 0) {
@@ -562,7 +729,7 @@ internal class InstallRun(
                     log("直接接入了 0336 服务模式")
                     node
                 } else {
-                    val origin = switchFromMsc(node)
+                    val origin = if (manualEject) switchFromMscManual(node) else switchFromMsc(node)
                     waitForService(origin)
                 }
             }
@@ -643,7 +810,7 @@ internal class InstallRun(
                         } else {
                             val proceed = waitForUserConfirmation(svcNode, handle, cam, state, label, null)
                             if (!proceed) {
-                                val advice = FailureGuide.build(InstallMode.SHIZUKU, Phase.INST_READY, "已结束连接，未修改设置", "", false, false, suFound)
+                                val advice = FailureGuide.build(runMode, Phase.INST_READY, "已结束连接，未修改设置", "", false, false, suFound)
                                 ui = ui.copy(advice = advice)
                                 show(Phase.STOPPED, "已结束连接，未修改设置", "相机启动配置保持原样。")
                                 onFinish(false, null)
@@ -672,7 +839,7 @@ internal class InstallRun(
                         ui = ui.copy(camera = CameraInfo("ZV-E10", state.firmware))
                         val proceed = waitForUserConfirmation(svcNode, handle, cam, state, label, null)
                         if (!proceed) {
-                            val advice = FailureGuide.build(InstallMode.SHIZUKU, Phase.INST_READY, "已结束连接，未修改设置", "", false, false, suFound)
+                            val advice = FailureGuide.build(runMode, Phase.INST_READY, "已结束连接，未修改设置", "", false, false, suFound)
                             ui = ui.copy(advice = advice)
                             show(Phase.STOPPED, "已结束连接，未修改设置", "相机启动配置保持原样。")
                             onFinish(false, null)
@@ -717,7 +884,7 @@ internal class InstallRun(
                         ui = ui.copy(camera = CameraInfo("ZV-E10", preflight.state.firmware))
                         val proceed = waitForUserConfirmation(svcNode, handle, cam, preflight.state, label, dl.release)
                         if (!proceed) {
-                            val advice = FailureGuide.build(InstallMode.SHIZUKU, Phase.INST_READY, "已结束连接，未安装", "", false, false, suFound)
+                            val advice = FailureGuide.build(runMode, Phase.INST_READY, "已结束连接，未安装", "", false, false, suFound)
                             ui = ui.copy(advice = advice)
                             show(Phase.STOPPED, "已结束连接，未安装", "未改动相机文件或启动设置。")
                             onFinish(false, null)
@@ -781,7 +948,7 @@ internal class InstallRun(
             onFinish(writing, null)
             throw e
         } catch (e: LinkError) {
-            val advice = FailureGuide.build(InstallMode.SHIZUKU, ui.phase, e.title, e.guidance, writing, false, suFound)
+            val advice = FailureGuide.build(runMode, ui.phase, e.title, e.guidance, writing, false, suFound)
             ui = ui.copy(uncertain = writing, advice = advice)
             val detail = if (writing) {
                 "${e.guidance}\n⚠️ 确认写入后发生中断，结果待核实。请勿立即重刷，先保持供电并复制日志，随后使用「仅检查相机插件状态」核对。"
@@ -792,7 +959,7 @@ internal class InstallRun(
             onFinish(writing, null)
         } catch (e: Exception) {
             val msg = "${e.javaClass.simpleName}: ${e.message ?: "未知错误"}"
-            val advice = FailureGuide.build(InstallMode.SHIZUKU, ui.phase, "操作中断", msg, writing, false, suFound)
+            val advice = FailureGuide.build(runMode, ui.phase, "操作中断", msg, writing, false, suFound)
             ui = ui.copy(uncertain = writing, advice = advice)
             val detail = if (writing) {
                 "确认写入后发生异常（${e.javaClass.simpleName}），结果待核实。请勿立即重刷，复制日志后先用「仅检查相机插件状态」核对。"

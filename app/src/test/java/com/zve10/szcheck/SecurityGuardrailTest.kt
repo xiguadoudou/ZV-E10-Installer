@@ -560,4 +560,96 @@ class SecurityGuardrailTest {
         assertEquals("ghfast.top", via)
         assertTrue(hits.first().startsWith("https://bad-mirror.example/"))
     }
+
+    @Test
+    fun manualEjectModeToleratesBackgroundSettingsAndResumesAfterUnmount() = kotlinx.coroutines.runBlocking {
+        val node = Node("/dev/bus/usb/001/004", MSC)
+        var now = 1000L
+        var inFront = true
+        var mounted = true
+        val fakeMsc = object : Port {
+            override fun supported() = true
+            override fun devices() = listOf(node)
+            override fun granted(n: Node) = n == node
+            override fun request(n: Node) = object : Ticket { override val answered = true; override fun close() {} }
+            override suspend fun inspect(n: Node, log: (String) -> Unit) {}
+            override fun openProbe(n: Node): ProbeLink = error("unused")
+        }
+        val fakeSenser = object : SenserPort {
+            override fun supported() = true
+            override fun singleTarget(): Node? = null
+            override fun allCount() = 1
+            override fun granted(n: Node) = false
+            override fun request(n: Node) = object : Ticket { override val answered = true; override fun close() {} }
+            override fun openService(n: Node, log: (String) -> Unit): SenserHandle = error("unused")
+        }
+        val unusedBridge = object : Bridge {
+            override suspend fun authorize(log: (String) -> Unit) = error("must not call Shizuku")
+            override suspend fun listing() = ""
+            override suspend fun bindDisk(n: Node, t: Target) {}
+            override suspend fun counters(t: Target) = emptyList<Long>()
+            override suspend fun eject(t: Target, finalGuard: () -> Unit) {}
+            override fun checkSession() {}
+        }
+
+        // Case 1: User switches to background (Settings -> Storage), unmounts SD card, then returns to foreground
+        val logs = mutableListOf<String>()
+        val run1 = InstallRun(
+            action = RunAction.INSPECT,
+            bridge = unusedBridge,
+            mscPort = fakeMsc,
+            senserPort = fakeSenser,
+            local = {
+                if (mounted) listOf(LocalVolume("AABB-1234", true, "mounted", false, false))
+                else listOf(LocalVolume("AABB-1234", true, "unmounted", false, false))
+            },
+            listen = { error("unused") },
+            loadPlugin = { error("unused") },
+            keys = SenserKeys(List(3) { ByteArray(20) }, List(3) { ByteArray(32) }),
+            payload = ByteArray(0),
+            catalog = VersionCatalog.parse(""),
+            manualEject = true,
+            front = { inFront },
+            clock = { now },
+            pause = { ms ->
+                now += ms
+                if (now in 1500L..2500L) inFront = false // user went to Settings
+                if (now >= 2200L) mounted = false        // user tapped Eject
+                if (now >= 2800L) inFront = true         // user returned to app
+            },
+            emit = { ui -> logs.clear(); logs.addAll(ui.logs) }
+        )
+        run1.waitManualEject(node)
+        assertTrue(logs.any { "手动弹出复核通过" in it })
+
+        // Case 2: OEM hides external volumes -> after 4.5s button becomes enabled, manual confirm proceeds
+        var now2 = 1000L
+        var sawCanProceed = false
+        lateinit var run2: InstallRun
+        run2 = InstallRun(
+            action = RunAction.INSPECT,
+            bridge = unusedBridge,
+            mscPort = fakeMsc,
+            senserPort = fakeSenser,
+            local = { emptyList() },
+            listen = { error("unused") },
+            loadPlugin = { error("unused") },
+            keys = SenserKeys(List(3) { ByteArray(20) }, List(3) { ByteArray(32) }),
+            payload = ByteArray(0),
+            catalog = VersionCatalog.parse(""),
+            manualEject = true,
+            front = { true },
+            clock = { now2 },
+            pause = { ms -> now2 += ms },
+            emit = { ui ->
+                if (ui.manualEjectCanProceed && !sawCanProceed) {
+                    sawCanProceed = true
+                    run2.confirmManualEject()
+                }
+            }
+        )
+        run2.waitManualEject(node)
+        assertTrue(sawCanProceed)
+        assertTrue(now2 >= 5500L)
+    }
 }

@@ -4,7 +4,8 @@ internal const val SERVICE = 0x0336
 
 enum class InstallMode(val title: String, val badge: String) {
     SHIZUKU("Shizuku 免 Root 模式", "推荐 · 已实测"),
-    ROOT("Root 模式（1.3.3 OTG）", "免 Shizuku · arm64")
+    ROOT("Root 模式（1.3.3 OTG）", "免 Shizuku · arm64"),
+    MANUAL("免权限模式（手动弹出）", "不推荐 · 应急备选")
 }
 
 enum class ShizukuState(val label: String, val ready: Boolean) {
@@ -28,7 +29,7 @@ enum class Phase {
     IDLE,
     SHIZUKU, ROOT_AUTH,
     INST_PLUGIN, ROOT_PREPARE,
-    CONNECT, USB, VOLUME, EJECT, VERIFY, QUERY,
+    CONNECT, USB, VOLUME, MANUAL_EJECT, EJECT, VERIFY, QUERY,
     FINISH, FINISH_EJECT, FINISH_VERIFY,
     INST_SWITCH, INST_SVC_WAIT, INST_SVC_AUTH, INST_SENSER_AUTH,
     INST_PRECHECK, INST_READY,
@@ -80,6 +81,8 @@ data class CheckUi(
     val targetRelease: PluginRelease? = null,
     val confirmToken: String? = null,
     val confirmSeconds: Int = 0,
+    val manualEjectStatus: String = "",
+    val manualEjectCanProceed: Boolean = false,
     val uncertain: Boolean = false,
     val pendingReview: Boolean = false,
     val restoreNeeded: Boolean = false,

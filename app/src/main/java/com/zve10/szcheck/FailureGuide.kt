@@ -94,10 +94,19 @@ internal object FailureGuide {
                 headline = "当前系统限制了 ADB 弹出存储权限",
                 steps = listOf(
                     "部分精简 ROM 不授予 shell (UID 2000) MOUNT_UNMOUNT_FILESYSTEMS 权限。",
-                    "如果你的手机已 Root，请切换为「Root 模式（1.3.3 OTG）」绕过系统存储挂载。",
-                    "或者使用电脑版 ZVE10-Plugin 工具完成安装。"
+                    "如果你的手机已 Root，请切换为「方式二：Root 模式（1.3.3 OTG）」绕过系统存储挂载。",
+                    "若未 Root，也可在首页改选「方式三：免权限模式（手动弹出）」，按提示在通知栏手动弹出相机存储后继续。"
                 ),
                 showSwitchToRoot = suFound
+            )
+            phase == Phase.MANUAL_EJECT || "手动弹出超时" in text || "重新挂载" in text -> FailureAdvice(
+                headline = "手动弹出阶段未完成或存储被重新挂载",
+                steps = listOf(
+                    "请先下拉通知栏或进入「设置 → 存储」，找到相机外接 U 盘点击「弹出 / 卸载」，全程切勿拔掉 OTG 线。",
+                    "弹出后立刻切回本应用，且不要打开手机自带的文件管理器或相册。",
+                    "如果该机型在手动弹出时会直接断开 USB 供电，建议改用「方式一：Shizuku 免 Root 模式」自动弹出。"
+                ),
+                showSwitchToShizuku = true
             )
 
             // Root errors
@@ -302,11 +311,14 @@ internal object FailureGuide {
                 steps = listOf(
                     "先点击「复制日志」留存报错信息，方便排查。",
                     "若手机当前显示相机外接存储，请等读写结束后在系统安全弹出再拔线。",
-                    if (mode == InstallMode.SHIZUKU) "检查 OTG、数据线、Shizuku 运行状态后重试；若已 Root 也可切换「Root 模式」。"
-                    else "检查 OTG、数据线与 Root 授权后重试；也可切换「Shizuku 免 Root 模式」。"
+                    when (mode) {
+                        InstallMode.SHIZUKU -> "检查 OTG、数据线、Shizuku 运行状态后重试；若已 Root 可切换「方式二：Root」，无 Shizuku 也可应急尝试「方式三：免权限手动弹出」。"
+                        InstallMode.ROOT -> "检查 OTG、数据线与 Root 授权后重试；也可切换「方式一：Shizuku 免 Root 模式」。"
+                        InstallMode.MANUAL -> "确认已在通知栏安全弹出存储且未拔线；如仍失败，强烈建议改用「方式一：Shizuku 免 Root 模式」。"
+                    }
                 ),
-                showSwitchToRoot = mode == InstallMode.SHIZUKU && suFound,
-                showSwitchToShizuku = mode == InstallMode.ROOT
+                showSwitchToRoot = mode != InstallMode.ROOT && suFound,
+                showSwitchToShizuku = mode != InstallMode.SHIZUKU
             )
         }
     }

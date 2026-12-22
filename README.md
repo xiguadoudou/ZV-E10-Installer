@@ -8,12 +8,12 @@
 手机 OTG 直连安装、更新与管理 **Sony ZV-E10（第一代，固件 2.02 / 2.03）** 的 [ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) 插件，**无需电脑**，支持 **Shizuku 免 Root** 与 **Root** 双模式。
 
 > [!TIP]
-> ### 立即下载（当前最新版：v1.2.0 · 新增滤镜包 & 姿势线稿一键写入 SD 卡）
+> ### 立即下载（当前最新版：v1.3.0 · 滤镜/姿势写卡 + 方式三免权限手动弹出）
 > | 下载方式 | 链接 | 说明 |
 > | :--- | :--- | :--- |
 > | **GitHub Releases（推荐）** | [前往下载最新版 APK](https://github.com/xiguadoudou/ZV-E10-Installer/releases/latest) | 始终指向最新正式版与更新日志 |
-> | **v1.2.0 APK 官方直链** | [ZV-E10-Installer-1.2.0.apk](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.2.0/ZV-E10-Installer-1.2.0.apk) | 约 22.3 MB · [SHA-256 校验文件](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.2.0/ZV-E10-Installer-1.2.0-SHA256.txt) |
-> | **国内加速镜像直链** | [通过 ghfast.top 下载 v1.2.0](https://ghfast.top/https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.2.0/ZV-E10-Installer-1.2.0.apk) | GitHub 访问较慢时使用（v1.0.8+ 支持在 App 内直接镜像自更新） |
+> | **v1.3.0 APK 官方直链** | [ZV-E10-Installer-1.3.0.apk](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.3.0/ZV-E10-Installer-1.3.0.apk) | 约 22.3 MB · [SHA-256 校验文件](https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.3.0/ZV-E10-Installer-1.3.0-SHA256.txt) |
+> | **国内加速镜像直链** | [通过 ghfast.top 下载 v1.3.0](https://ghfast.top/https://github.com/xiguadoudou/ZV-E10-Installer/releases/download/v1.3.0/ZV-E10-Installer-1.3.0.apk) | GitHub 访问较慢时使用（v1.0.8+ 支持在 App 内直接镜像自更新） |
 
 ---
 
@@ -40,6 +40,7 @@
 | :--- | :--- | :--- |
 | **方式一：Shizuku 免 Root（推荐）** | 任意支持 OTG 与无线调试的 Android 手机 | 无需解锁 Bootloader / 无需 Root；纯 Kotlin 实现 `Sony-PMCA-RE` 两段认证与安全弹出 SD 卡（已在 Android 17 + ZV-E10 2.03 实测通过） |
 | **方式二：Root 模式（1.3.3 引擎）** | 已 Root（Magisk / KernelSU / APatch）的 `arm64-v8a` 手机 | 临时屏蔽系统挂载磁盘、免弹 USB 授权；结束后自动恢复原系统 USB 设置 |
+| **方式三：免权限模式（手动弹出 · 不推荐）** | 无法开启 Shizuku 且未 Root 的安卓手机（仅应急备选） | 无需任何权限，但中途需手动下拉通知栏/进设置点「弹出」相机存储（切勿拔线）再切回继续 |
 
 ### 主流手机品牌设置速查（Shizuku 免 Root 模式）
 
