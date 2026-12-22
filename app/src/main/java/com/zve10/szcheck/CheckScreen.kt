@@ -219,8 +219,9 @@ private fun Header(state: CheckUi) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.weight(1f)) {
             Text(
-                "ZV-E10  ·  v${BuildConfig.VERSION_NAME}  ·  by xiguadoudou",
-                color = palette.primary, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.Bold
+                "ZV-E10 · v${BuildConfig.VERSION_NAME}",
+                color = palette.primary, fontFamily = FontFamily.Monospace, fontSize = 13.sp,
+                fontWeight = FontWeight.Bold, maxLines = 1
             )
             Text(
                 when {
@@ -237,11 +238,15 @@ private fun Header(state: CheckUi) {
                         InstallMode.MANUAL -> "免权限"
                     }}"
                 },
-                fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold
+                fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold, maxLines = 1
+            )
+            Text(
+                "by xiguadoudou",
+                color = palette.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1
             )
         }
         Text(
-            badgeText, color = badgeFg, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            badgeText, color = badgeFg, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
             modifier = Modifier.background(badgeBg, CircleShape).padding(horizontal = 10.dp, vertical = 6.dp)
         )
     }
