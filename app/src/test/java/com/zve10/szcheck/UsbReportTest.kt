@@ -118,4 +118,27 @@ Records:
         val broken=pair.take(140)+"\n    "+pair.drop(140)
         assertFalse(inspect(full.replace("    sysPath=$path",broken)).verified)
     }
+
+    @Test fun acceptsAospVoldDoubleSlashSysPathAndStubInternalVolumes() {
+        // Real Android 12-14 vold Disk.cpp output: StringPrintf("/sys/%s", "/devices/...") -> "/sys//devices/..."
+        val doubleSlash=full.replace("sysPath=$path","sysPath=/sys/$path")
+        val r1=inspect(doubleSlash)
+        assertTrue(r1.reason,r1.verified)
+        assertFalse(r1.conflict)
+        assertEquals("/sys$path",r1.path)
+
+        // Trailing slash & relative devices/ form
+        assertEquals("/sys$path",inspect(full.replace("sysPath=$path","sysPath=/sys/$path/")).path)
+        assertEquals("/sys$path",inspect(full.replace("sysPath=$path","sysPath=${path.removePrefix("/")}")).path)
+
+        // Android 14+ / MagicOS stub non-public volume alongside target public volume
+        val withStub=doubleSlash.replace(
+            "  VolumeInfo{emulated:0}:",
+            "  VolumeInfo{stub:123}:\n    type=STUB diskId=null state=UNMOUNTED\n  VolumeInfo{emulated:0}:"
+        )
+        assertTrue(inspect(withStub).verified)
+
+        // Double slash INSIDE /devices// must still be strictly rejected!
+        rejected(full.replace("/devices/","/devices//"))
+    }
 }

@@ -8,7 +8,7 @@ internal data class UsbReport(val verified:Boolean, val conflict:Boolean, val pa
     companion object {
         private val address = Regex("""([1-9][0-9]{0,3})[:,](0|[1-9][0-9]{0,6})""")
         private val heading = Regex("""(DiskInfo|VolumeInfo)\{([A-Za-z0-9:,_;-]{1,80})\}:""")
-        private val internal = Regex("""(?:emulated|private)(?:[:;,][0-9]+)*""")
+        private val internal = Regex("""(?:emulated|private|stub|asec|obb)(?:[:;,_-][A-Za-z0-9:,;_-]{1,48})?""")
         private val uuid = Regex("""[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}|[A-Fa-f0-9]{8}-(?:[A-Fa-f0-9]{4}-){3}[A-Fa-f0-9]{12}|[A-Fa-f0-9]{8}|[A-Fa-f0-9]{16}|[A-Fa-f0-9]{32}""")
         private val keys = Regex("""[A-Za-z][A-Za-z0-9_]*""")
         private val space = Regex(" +")
@@ -51,6 +51,37 @@ internal data class UsbReport(val verified:Boolean, val conflict:Boolean, val pa
                 }
             }
             return map
+        }
+
+        internal fun normalizeSysPath(raw: String): String {
+            val trimmed = raw.removeSuffix("/")
+            return when {
+                // AOSP system/vold/model/Disk.cpp builds mSysPath as StringPrintf("/sys/%s", eventPath)
+                // where kernel uevent eventPath already starts with "/devices/...", yielding "/sys//devices/...".
+                trimmed.startsWith("/sys//devices/") -> "/sys/devices/" + trimmed.removePrefix("/sys//devices/")
+                trimmed.startsWith("/devices/") -> "/sys$trimmed"
+                trimmed.startsWith("devices/") -> "/sys/$trimmed"
+                else -> trimmed
+            }
+        }
+
+        private fun sysPathShape(raw: String, abs: String, disk: String): String {
+            val prefix = when {
+                raw.startsWith("/sys//devices/") -> "sys//dev"
+                raw.startsWith("/sys/devices/") -> "sys/dev"
+                raw.startsWith("/devices/") -> "dev"
+                raw.startsWith("devices/") -> "rel-dev"
+                raw.startsWith("/sys/") -> "sys/other"
+                else -> "other-prefix"
+            }
+            val tail = when {
+                abs.endsWith("/block/$disk") -> "block/$disk"
+                Regex(".*/block/sd[a-z]{1,3}$").matches(abs) -> "block/other-sd"
+                Regex(".*/block/sd[a-z]{1,3}/sd[a-z]{1,3}[0-9]+$").matches(abs) -> "block/part"
+                "/block/" in abs -> "block/other"
+                else -> "no-block"
+            }
+            return "$prefix · $tail"
         }
 
         fun inspect(text:String,target:Target,whole:String,disk:String):UsbReport {
@@ -104,9 +135,9 @@ internal data class UsbReport(val verified:Boolean, val conflict:Boolean, val pa
             if(flags.count { it=="USB" }!=1) return reject("USB 标记重复")
             val raw=spec["sysPath"]
             val path=if(raw.isNullOrEmpty() || raw=="null") null else {
-                val abs=if(raw.startsWith("/devices/")) "/sys$raw" else raw
+                val abs=normalizeSysPath(raw)
                 if(!abs.startsWith("/sys/devices/") || !abs.endsWith("/block/$disk"))
-                    return reject("磁盘路径与整盘不符")
+                    return reject("磁盘路径与整盘不符（${sysPathShape(raw, abs, disk)}）")
                 val block=UsbTree.block(abs) ?: return reject("磁盘路径未指向 USB 存储接口")
                 if(block.wholePath!=abs || block.disk!=disk) return reject("磁盘路径冲突")
                 abs

@@ -10,7 +10,7 @@ internal object MountReport {
     private val internalId = Regex("""(emulated|private)(?::[0-9]+,[0-9]+)?(?:;[0-9]+)?""")
     private val flagsLine = Regex("""flags=([A-Z0-9_]+(?:\|[A-Z0-9_]+)*)(?: size=[0-9]+)?(?: label=.*)?""")
     private val fields = Regex("""type=PUBLIC diskId=([A-Za-z0-9:,_-]+)(?: partGuid=[A-Za-z0-9-]*)?(?: mountFlags=[A-Z0-9_|]*)?(?: mountUserId=-?[0-9]+)? state=([A-Z_]+)""")
-    private val fsLine = Regex("""fsType=(?:vfat|exfat|msdos|fat|sdfat|texfat) fsUuid=([a-fA-F0-9-]+)(?: fsLabel=.*)?""")
+    private val fsLine = Regex("""fsType=(?:vfat|exfat|msdos|fat|sdfat|texfat|ufsd|exfat_core) fsUuid=([a-fA-F0-9-]+)(?: fsLabel=.*)?""")
     private val pathLine = Regex("""path=/storage/([A-Fa-f0-9-]+) internalPath=/mnt/media_rw/([A-Fa-f0-9-]+)""")
     private val uuid = Regex("[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}|[A-Fa-f0-9]{8}-(?:[A-Fa-f0-9]{4}-){3}[A-Fa-f0-9]{12}|[A-Fa-f0-9]{8}|[A-Fa-f0-9]{16}|[A-Fa-f0-9]{32}")
     private val component = Regex("""[A-Za-z0-9_@,:+.-]{1,255}""")
@@ -55,7 +55,7 @@ internal object MountReport {
         val flags = flagsLine.matchEntire(diskBody[0])?.groupValues?.get(1)?.split('|') ?: return null
         if (flags.count { it == "USB" } != 1 || "SD" in flags) return null
         val raw = diskBody[1].removePrefix("sysPath=")
-        val path = if (raw.startsWith("/devices/")) "/sys$raw" else raw
+        val path = UsbReport.normalizeSysPath(raw)
         if (!path.startsWith("/sys/devices/") || path.length > 1024) return null
         val parts = path.drop(1).split('/')
         if (parts.any { it == "." || it == ".." || !component.matches(it) } ||

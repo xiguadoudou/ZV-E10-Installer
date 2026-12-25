@@ -24,6 +24,8 @@ class MountReportTest {
         assertEquals("/sys$path", MountReport.wholePath(report, target))
         val cropped = report.substringBefore("Records:").replace(path, "/sys$path")
         assertEquals("/sys$path", MountReport.wholePath(cropped, target))
+        val doubleSlash = report.replace(path, "/sys/$path")
+        assertEquals("/sys$path", MountReport.wholePath(doubleSlash, target))
         assertEquals("/sys$path", MountReport.wholePath(report.replace("state=MOUNTED ", "state=MOUNTED_READ_ONLY "),
             target.copy(state = "mounted_ro")))
         assertEquals("/sys$path", MountReport.wholePath(report.replace("Photos 2026", "state=CHECKING fsUuid=1111-2222"), target))
