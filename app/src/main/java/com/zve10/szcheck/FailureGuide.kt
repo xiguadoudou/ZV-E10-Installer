@@ -237,6 +237,17 @@ internal object FailureGuide {
                 ), brandInfo)
             )
 
+            // Multiple storage volumes / Sony multi-LUN / multi-partition SD card
+            "多条存储记录" in text || "多块外接磁盘" in text || "多个原始挂载点" in text || "多个磁盘或公开卷" in text -> FailureAdvice(
+                headline = "检测到多条外接存储记录（已安全拦截，未弹出）",
+                steps = withOem(listOf(
+                    "【最常见】拔线后进入相机「MENU → 设置（黄色箱子）→ USB → USB LUN 设置」，从「多」改为「单」（索尼默认「多」会让部分手机同时挂出相机内置卷与 SD 卡）。",
+                    "若已是「单」，可能是 SD 卡在电脑/Mac 格式化时带出了隐藏 EFI 分区；请先备份照片，在相机机身内执行「格式化」或换一张单分区 SD 卡。",
+                    "请用数据线直连相机，勿通过多口扩展坞同时接入其他 U 盘或读卡器。"
+                ), brandInfo),
+                showSwitchToRoot = mode == InstallMode.SHIZUKU && suFound
+            )
+
             // Port changed / multiple devices
             "多个" in text || "物理 usb 端口" in text || "端口发生变化" in text -> FailureAdvice(
                 headline = "USB 设备数量或物理端口异常",

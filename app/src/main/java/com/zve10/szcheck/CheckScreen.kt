@@ -457,7 +457,7 @@ private fun HomeContent(
             )
             val steps = when (state.mode) {
                 InstallMode.SHIZUKU -> listOf(
-                    "无线调试启动 Shizuku；相机插卡开机、USB 选「大容量存储」，暂不插线。",
+                    "无线调试启动 Shizuku；相机插卡开机、USB 选「大容量存储」且「USB LUN」设「单」，暂不插线。",
                     "点下方开始，先检权限并核对最新插件，看到提示再插 OTG 线。",
                     "依次允许 0d95 与 0336 两次 USB 授权，核对版本后确认写入。",
                     "完成后安全弹出存储，正常关机并取电池 ≥ 10 秒冷启动，插卡开机按 C1。"
@@ -1082,7 +1082,7 @@ private fun LiveGuidance(phase: Phase, inspectOnly: Boolean, mode: InstallMode) 
         Phase.INST_PLUGIN -> "正在核对 GitHub 最新正式版，仅首次、更新或缓存损坏时下载。"
         Phase.ROOT_PREPARE -> "正在校验内置 Python/libusb 工具包（首次解压可能需要几秒）。暂时不要接线。"
         Phase.CONNECT -> when (mode) {
-            InstallMode.SHIZUKU -> "保持插卡、相机设为「大容量存储」并开机，连接 OTG 线。不要打开卡内文件。"
+            InstallMode.SHIZUKU -> "保持插卡、相机设为「大容量存储」且「USB LUN」设「单」并开机，连接 OTG 线。不要打开卡内文件。"
             InstallMode.MANUAL -> "相机插卡设为「大容量存储」并开机，连接 OTG 线。稍后允许第 1 次 USB 授权并按提示手动弹出存储。"
             InstallMode.ROOT -> "相机设为「大容量存储」并开机，连接 OTG 线。Root 模式会自动屏蔽系统挂载磁盘。"
         }

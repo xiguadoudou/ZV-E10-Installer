@@ -52,4 +52,33 @@ class StorageDiagnosisTest {
         assertFalse(Pairing.pinned(ro,listOf(card.copy(removable=false))))
         assertFalse(Pairing.pinned(ro,listOf(card.copy(uuid="CAFE-BABE"))))
     }
+    @Test fun multiVolumeDiagnosisDistinguishesMultiLunDualPartitionAndDuplicateWithoutLeakingIds() {
+        val multiLun=Pairing.diagnose(
+            "public:8,97 mounted DEAF-BEEF\npublic:8,113 mounted_ro 1111-2222",
+            listOf(local,local.copy(state="mounted_ro",uuid="1111-2222"))
+        )
+        assertEquals("发现多条存储记录",multiLun.reason)
+        assertTrue(multiLun.line,multiLun.line.contains("多盘/多LUN"))
+        assertTrue(multiLun.guidance.contains("USB LUN"))
+
+        val dualPart=Pairing.diagnose(
+            "public:8,97 mounted DEAF-BEEF\npublic:8,98 mounted 1111-2222",
+            listOf(local,local.copy(uuid="1111-2222"))
+        )
+        assertEquals("发现多条存储记录",dualPart.reason)
+        assertTrue(dualPart.line,dualPart.line.contains("同盘多分区"))
+        assertTrue(dualPart.guidance.contains("格式化"))
+
+        val dup=Pairing.diagnose(
+            "public:8,97 mounted DEAF-BEEF\npublic:8,97 mounted DEAF-BEEF",
+            listOf(local,local)
+        )
+        assertTrue(dup.line,dup.line.contains("重复卷条目"))
+
+        for(res in listOf(multiLun,dualPart,dup)) {
+            for(secret in listOf("DEAF-BEEF","1111-2222","public:","8,97","8,98","8,113")) {
+                assertFalse(res.toString().contains(secret,ignoreCase=true))
+            }
+        }
+    }
 }

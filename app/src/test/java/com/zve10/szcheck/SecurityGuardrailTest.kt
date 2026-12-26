@@ -652,4 +652,104 @@ class SecurityGuardrailTest {
         assertTrue(sawCanProceed)
         assertTrue(now2 >= 5500L)
     }
+
+    @Test
+    fun identifyVolumeHandlesTransientAndPersistentMultiVolumeSafely() = kotlinx.coroutines.runBlocking {
+        val node = Node("/dev/bus/usb/001/005", MSC)
+        val singleRow = "public:8,97 mounted AABB-1234\n"
+        val multiRow = "public:8,97 mounted AABB-1234\npublic:8,113 mounted_ro 1111-2222\n"
+        val singleLocal = listOf(LocalVolume("AABB-1234", true, "mounted", false, false))
+        val multiLocal = listOf(
+            LocalVolume("AABB-1234", true, "mounted", false, false),
+            LocalVolume("1111-2222", true, "mounted_ro", false, false)
+        )
+        val fakeMsc = object : Port {
+            override fun supported() = true
+            override fun devices() = listOf(node)
+            override fun granted(n: Node) = n == node
+            override fun request(n: Node) = object : Ticket { override val answered = true; override fun close() {} }
+            override suspend fun inspect(n: Node, log: (String) -> Unit) {}
+            override fun openProbe(n: Node): ProbeLink = error("unused")
+        }
+        val fakeSenser = object : SenserPort {
+            override fun supported() = true
+            override fun singleTarget(): Node? = null
+            override fun allCount() = 1
+            override fun granted(n: Node) = false
+            override fun request(n: Node) = object : Ticket { override val answered = true; override fun close() {} }
+            override fun openService(n: Node, log: (String) -> Unit): SenserHandle = error("unused")
+        }
+
+        // Case 1: Transient dual volume clears within 1s -> recovers cleanly
+        var now1 = 1000L
+        val bridge1 = object : Bridge {
+            override suspend fun authorize(log: (String) -> Unit) = 2000
+            override suspend fun listing() = if (now1 < 1800L) multiRow else singleRow
+            override suspend fun bindDisk(n: Node, t: Target) {}
+            override suspend fun counters(t: Target) = emptyList<Long>()
+            override suspend fun eject(t: Target, finalGuard: () -> Unit) {}
+            override fun checkSession() {}
+        }
+        val run1 = InstallRun(
+            action = RunAction.INSPECT,
+            bridge = bridge1,
+            mscPort = fakeMsc,
+            senserPort = fakeSenser,
+            local = { if (now1 < 1800L) multiLocal else singleLocal },
+            listen = { error("unused") },
+            loadPlugin = { error("unused") },
+            keys = SenserKeys(List(3) { ByteArray(20) }, List(3) { ByteArray(32) }),
+            payload = ByteArray(0),
+            catalog = VersionCatalog.parse(""),
+            front = { true },
+            clock = { now1 },
+            pause = { ms -> now1 += ms },
+            emit = {}
+        )
+        val matched = run1.identifyVolume(node)
+        assertEquals("public:8,97", matched.id)
+
+        // Case 2: Persistent multi-LUN volume >= 2.5s -> fails closed with redacted diagnostic & guidance
+        var now2 = 1000L
+        val logs2 = mutableListOf<String>()
+        val bridge2 = object : Bridge {
+            override suspend fun authorize(log: (String) -> Unit) = 2000
+            override suspend fun listing() = multiRow
+            override suspend fun bindDisk(n: Node, t: Target) {}
+            override suspend fun counters(t: Target) = emptyList<Long>()
+            override suspend fun eject(t: Target, finalGuard: () -> Unit) {}
+            override fun checkSession() {}
+        }
+        val run2 = InstallRun(
+            action = RunAction.INSPECT,
+            bridge = bridge2,
+            mscPort = fakeMsc,
+            senserPort = fakeSenser,
+            local = { multiLocal },
+            listen = { error("unused") },
+            loadPlugin = { error("unused") },
+            keys = SenserKeys(List(3) { ByteArray(20) }, List(3) { ByteArray(32) }),
+            payload = ByteArray(0),
+            catalog = VersionCatalog.parse(""),
+            front = { true },
+            clock = { now2 },
+            pause = { ms -> now2 += ms },
+            emit = { ui -> logs2.clear(); logs2.addAll(ui.logs) }
+        )
+        val err = try {
+            run2.identifyVolume(node)
+            null
+        } catch (e: LinkError) { e }
+        assertTrue(err != null && err.message == "发现多条存储记录")
+        assertTrue(logs2.any { "多盘/多LUN" in it })
+
+        // FailureGuide dedicated multi-volume advice
+        val guide = FailureGuide.build(
+            InstallMode.SHIZUKU, Phase.VOLUME, "发现多条存储记录", "",
+            false, false, false, "OPPO PKB110"
+        )
+        assertTrue(guide.headline.contains("多条外接存储记录"))
+        assertTrue(guide.steps.any { "USB LUN" in it })
+        assertTrue(guide.steps.any { "OPPO" in it })
+    }
 }

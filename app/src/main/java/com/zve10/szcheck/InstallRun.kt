@@ -155,10 +155,11 @@ internal class InstallRun(
         log("${node.code} · 已取得 Android USB 权限")
     }
 
-    private suspend fun identifyVolume(node: Node): Target {
+    internal suspend fun identifyVolume(node: Node): Target {
         val end = clock() + 17000L
         var last: Diagnosis? = null
         var seen = 0
+        var multiSince: Long? = null
         while (clock() < end) {
             resume(4000L)
             sameMsc(node)
@@ -170,8 +171,17 @@ internal class InstallRun(
             }
             last = report
             if (volumes.size > 1 || Pairing.rows(listing).size > 1) {
-                throw LinkError(report.reason, report.guidance)
+                val now = clock()
+                val firstMulti = multiSince ?: now.also { multiSince = it }
+                // Allow a short 2.5s settle window for transient OEM mount transitions
+                // (e.g. stale removed entry clearing) before failing closed.
+                if (now - firstMulti >= 2500L) {
+                    throw LinkError(report.reason, report.guidance)
+                }
+                pause(350)
+                continue
             }
+            multiSince = null
             if (Pairing.unsupportedMountedId(listing, volumes)) {
                 throw LinkError("系统卷标识格式未识别", "未请求弹出，请复制日志。")
             }

@@ -142,6 +142,30 @@ object Pairing {
         null -> "无"
         else -> "其他"
     }
+    private fun ownerLabel(a:LocalVolume?)=when {
+        a==null -> "无"
+        a.primary -> "主卷"
+        a.emulated -> "模拟卷"
+        a.removable -> "可移除"
+        else -> "不可移除"
+    }
+    private fun multiDiskKind(records:List<Target?>):String {
+        if(records.size<=1) return ""
+        val valid=records.filterNotNull()
+        if(valid.size!=records.size) return "含异常行"
+        val ids=valid.map { it.id }
+        if(ids.distinct().size<ids.size) return "重复卷条目"
+        val addrs=ids.mapNotNull { address(it) }
+        if(addrs.size==ids.size) {
+            val wholeKeys=addrs.map { addr ->
+                val major=addr.substringBefore(':').toInt()
+                val minor=addr.substringAfter(':').toInt()
+                "$major:${minor and 0xf0}"
+            }
+            return if(wholeKeys.distinct().size==1) "同盘多分区" else "多盘/多LUN"
+        }
+        return ""
+    }
     internal fun diagnose(listing:String,volumes:List<LocalVolume>):Diagnosis {
         val rows=rows(listing)
         val a=volumes.singleOrNull()
@@ -157,19 +181,32 @@ object Pairing {
             compatible -> "SCSI"
             else -> "待核对 USB 归属"
         }
-        val owner=when {
-            a==null -> "无"
-            a.primary -> "主卷"
-            a.emulated -> "模拟卷"
-            a.removable -> "可移除"
-            else -> "不可移除"
+        val owner=ownerLabel(a)
+        val multiRecords=if(rows.size>1) rows.map { record(it) } else emptyList()
+        val multiKind=multiDiskKind(multiRecords)
+        val line=if(volumes.size>1 || rows.size>1) {
+            val aDesc=if(volumes.isEmpty()) "无" else volumes.take(4).joinToString(", ") {
+                "${knownState(it.state)}·${ownerLabel(it)}·${shape(it.uuid)}"
+            }
+            val bDesc=if(rows.isEmpty()) "无" else rows.take(4).joinToString(", ") { rawRow ->
+                val r=record(rawRow)
+                if(r==null) "行格式异常"
+                else "${knownState(r.state)}·${if(device.matches(r.id)) "SCSI" else "其他"}·${shape(r.uuid)}"
+            }
+            val suffix=if(multiKind.isNotEmpty()) " · $multiKind" else ""
+            "Android ${volumes.size} [$aDesc] / Shizuku ${rows.size} [$bDesc]$suffix"
+        } else {
+            "Android ${volumes.size} · ${knownState(a?.state)} · $owner · ${shape(a?.uuid)}"+
+                " / Shizuku ${rows.size} · ${knownState(b?.state)} · $type · ${shape(b?.uuid)} · UUID $same"
         }
-        val line="Android ${volumes.size} · ${knownState(a?.state)} · $owner · ${shape(a?.uuid)}"+
-            " / Shizuku ${rows.size} · ${knownState(b?.state)} · $type · ${shape(b?.uuid)} · UUID $same"
         fun result(reason:String,tip:String)=Diagnosis(line,reason,tip)
         val noAction="未请求弹出。请复制本次日志，保留接线直到系统读写结束。"
+        val multiTip=when(multiKind) {
+            "同盘多分区" -> "检测到同一张 SD 卡有多个分区（如电脑/Mac 格式化带的隐藏 EFI 分区）。请备份照片后在相机内格式化 SD 卡，请勿强制弹出。"
+            else -> "请拔线后在相机「设置 → USB → USB LUN 设置」从「多」改为「单」再重连；若已是「单」，请备份后在相机内格式化 SD 卡并拔掉扩展坞外设。"
+        }
         return when {
-            volumes.size>1 || rows.size>1 -> result("发现多条存储记录","无法唯一确认相机存储。请勿强制弹出。")
+            volumes.size>1 || rows.size>1 -> result("发现多条存储记录",multiTip)
             a==null && rows.isEmpty() -> result("手机和 Shizuku 都没看到外接卷","请查看手机是否显示了相机存储。不要格式化卡。")
             a==null -> result("Android 应用没有看到外接卷",noAction)
             rows.isEmpty() -> result("Shizuku 没有列出相机存储",noAction)
