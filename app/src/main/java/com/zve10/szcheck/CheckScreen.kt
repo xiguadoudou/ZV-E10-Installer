@@ -61,6 +61,7 @@ fun CheckScreen(
     onPickSdRoot: () -> Unit = {},
     onRefreshSdFlags: () -> Unit = {},
     onRefreshSdAssets: () -> Unit = {},
+    onRefreshSdCatalog: () -> Unit = {},
     onInstallOnlineSdPacks: (List<OnlineSdPack>) -> Unit = {},
     onImportLocalLuts: () -> Unit = {},
     onImportLocalPoses: () -> Unit = {},
@@ -124,6 +125,7 @@ fun CheckScreen(
                             state = state,
                             onPickSdRoot = onPickSdRoot,
                             onRefreshSdAssets = onRefreshSdAssets,
+                            onRefreshSdCatalog = onRefreshSdCatalog,
                             onInstallOnlineSdPacks = onInstallOnlineSdPacks,
                             onImportLocalLuts = onImportLocalLuts,
                             onImportLocalPoses = onImportLocalPoses,
@@ -1246,6 +1248,7 @@ private fun SdAssetsContent(
     state: CheckUi,
     onPickSdRoot: () -> Unit,
     onRefreshSdAssets: () -> Unit,
+    onRefreshSdCatalog: () -> Unit,
     onInstallOnlineSdPacks: (List<OnlineSdPack>) -> Unit,
     onImportLocalLuts: () -> Unit,
     onImportLocalPoses: () -> Unit,
@@ -1253,26 +1256,26 @@ private fun SdAssetsContent(
     onOpenUrl: (String) -> Unit
 ) {
     val sd = state.sdAssets
+    val catalog = sd.catalog
     val connected = sd.treeUri != null
     val selectedLutIds = remember { mutableStateMapOf("lut-vlog-alchemy" to true) }
-    val selectedPoseIds = remember {
-        mutableStateMapOf(
-            "starter-half-grace" to true,
-            "starter-closeup-mood" to true,
-            "starter-full-stride" to true,
-            "starter-sit-cafe" to true,
-            "starter-couple-cinema" to true,
-            "starter-street-rule3" to true
-        )
+    val selectedPoseIds = remember { mutableStateMapOf<String, Boolean>() }
+    var poseInitDone by remember { mutableStateOf(false) }
+    LaunchedEffect(catalog.poses) {
+        if (!poseInitDone && catalog.poses.isNotEmpty()) {
+            catalog.poses.filter { it.recommended }.take(6).forEach { selectedPoseIds[it.id] = true }
+            poseInitDone = true
+        }
     }
     var showDetailPoses by remember { mutableStateOf(false) }
+    val installedBundleCount = sd.installedPoses.count { it.name.lowercase().endsWith(".zppose") }
 
     // Step 1: Pick SD card root
     Surface(shape = cardShape, color = Color.White) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("第一步 · 选择相机 SD 卡根目录", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Text(
-                "无需 Shizuku 或 Root：相机设为「大容量存储」连手机（或用读卡器插卡），授权 SD 卡根目录后即可一键写入滤镜包（/ZVP/）与姿势线稿（/ZVP/POSES/）。",
+                "无需 Shizuku 或 Root：相机设为「大容量存储」连手机（或用读卡器插卡），授权 SD 卡根目录（或 /ZVP 目录）后即可一键写入滤镜包（/ZVP/）与姿势线稿（/ZVP/POSES/）。",
                 fontSize = 13.sp, lineHeight = 19.sp, color = palette.onSurfaceVariant
             )
             if (connected) {
@@ -1287,10 +1290,13 @@ private fun SdAssetsContent(
                                 modifier = Modifier.background(palette.primaryContainer, CircleShape).padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                             Text(
-                                "已装姿势线稿：${sd.installedPoses.size} 个",
+                                "已装姿势包：$installedBundleCount / ${SdAssetManager.MAX_CAMERA_POSE_BUNDLES}",
                                 fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                                color = palette.onPrimaryContainer,
-                                modifier = Modifier.background(palette.primaryContainer, CircleShape).padding(horizontal = 10.dp, vertical = 4.dp)
+                                color = if (installedBundleCount > SdAssetManager.MAX_CAMERA_POSE_BUNDLES) Color(0xFF6E1111) else palette.onPrimaryContainer,
+                                modifier = Modifier.background(
+                                    if (installedBundleCount > SdAssetManager.MAX_CAMERA_POSE_BUNDLES) Color(0xFFFFD8D6) else palette.primaryContainer,
+                                    CircleShape
+                                ).padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
                     }
@@ -1302,9 +1308,47 @@ private fun SdAssetsContent(
                 }
                 if (connected) {
                     OutlinedButton(onClick = onRefreshSdAssets, enabled = !sd.busy) {
-                        Text("刷新列表")
+                        Text("刷新卡内")
                     }
                 }
+            }
+        }
+    }
+
+    if (installedBundleCount > SdAssetManager.MAX_CAMERA_POSE_BUNDLES) {
+        AlertCard(
+            bg = Color(0xFFFFE8BB),
+            fg = Color(0xFF613607),
+            title = "姿势包数量超过相机 16 包上限",
+            body = "相机插件在 /ZVP/POSES/ 下最多识别 ${SdAssetManager.MAX_CAMERA_POSE_BUNDLES} 个 .zppose 包（当前已有 $installedBundleCount 个）。建议在下方删除不常用的包，以免靠后的姿势包不显示。"
+        )
+    }
+
+    // Upstream live catalog status bar
+    Surface(shape = cardShape, color = Color.White) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (sd.catalogLoading) "正在同步上游 ZVP-Share 最新姿势/滤镜清单…"
+                    else "在线素材目录：${catalog.sourceLabel}",
+                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.onSurface
+                )
+                Text(
+                    "滤镜 ${catalog.luts.size} 套 · 姿势 ${catalog.poses.size} 套" +
+                        (if (catalog.catalogVersion.isNotBlank()) " · 版本 ${catalog.catalogVersion}" else ""),
+                    fontSize = 11.sp, color = palette.onSurfaceVariant
+                )
+            }
+            OutlinedButton(
+                onClick = onRefreshSdCatalog,
+                enabled = !sd.catalogLoading && !sd.busy,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(if (sd.catalogLoading) "同步中…" else "刷新上游清单", fontSize = 12.sp)
             }
         }
     }
@@ -1335,10 +1379,10 @@ private fun SdAssetsContent(
                 Text(".zplook", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = palette.primary, fontWeight = FontWeight.Bold)
             }
             Text(
-                "勾选上游官方滤镜包走当前镜像源一键写入，或导入在 ZVP-Share 网页导出的自定义 .zplook 文件（自动校验 ZPLOOK01 头）。",
+                "勾选上游官方/社区滤镜包走镜像源一键写入，或导入本地 .zplook / .zip（自动识别被浏览器改名的 .bin 并还原 .zplook 后缀）。",
                 fontSize = 12.sp, lineHeight = 18.sp, color = palette.onSurfaceVariant
             )
-            SdAssetManager.OFFICIAL_LUT_PACKS.forEach { pack ->
+            catalog.luts.forEach { pack ->
                 val checked = selectedLutIds[pack.id] == true
                 val already = sd.installedLuts.any { it.name.equals(pack.fileName, ignoreCase = true) }
                 Surface(
@@ -1362,7 +1406,7 @@ private fun SdAssetsContent(
                     }
                 }
             }
-            val chosenLuts = SdAssetManager.OFFICIAL_LUT_PACKS.filter { selectedLutIds[it.id] == true }
+            val chosenLuts = catalog.luts.filter { selectedLutIds[it.id] == true }
             Button(
                 onClick = { onInstallOnlineSdPacks(chosenLuts) },
                 enabled = connected && !sd.busy && chosenLuts.isNotEmpty(),
@@ -1377,7 +1421,7 @@ private fun SdAssetsContent(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
-                    Text("导入本地 .zplook", fontSize = 13.sp, maxLines = 1)
+                    Text("导入本地 .zplook/zip", fontSize = 13.sp, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = { onOpenUrl(SdAssetManager.ZVP_SHARE_URL) },
@@ -1398,39 +1442,35 @@ private fun SdAssetsContent(
                 Text(".zppose", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = palette.primary, fontWeight = FontWeight.Bold)
             }
             Text(
-                "单包 ≤512 KB 开启期间常驻内存 <5ms 秒切；支持一键下载官方/社区成品包，或直接导入本地 .zppose / .png / .jpg。",
+                "实时同步上游 ZVP-Share 姿势库（单包 ≤512KB 常驻内存 <5ms 秒切，相机最多识别 16 包）；本地导入支持 .zppose / .png / .jpg / .zip（自动修复浏览器 .bin 后缀并核验 CRC32）。",
                 fontSize = 12.sp, lineHeight = 18.sp, color = palette.onSurfaceVariant
             )
+            val recommendedPoses = catalog.poses.filter { it.recommended }
+            val extraPoses = catalog.poses.filter { !it.recommended }
+            val visiblePoses = if (showDetailPoses || recommendedPoses.isEmpty()) catalog.poses else recommendedPoses
+
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = {
-                        SdAssetManager.OFFICIAL_POSE_PACKS.forEach { p ->
-                            selectedPoseIds[p.id] = p.id.startsWith("starter-")
-                        }
-                    },
-                    enabled = !sd.busy,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
-                ) {
-                    Text("仅选官方入门 6 套", fontSize = 12.sp, maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = {
-                        SdAssetManager.OFFICIAL_POSE_PACKS.forEach { p ->
+                        catalog.poses.forEach { p ->
                             selectedPoseIds[p.id] = p.recommended
                         }
                     },
+                    enabled = !sd.busy && recommendedPoses.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                ) {
+                    Text("全选推荐秒切 (${recommendedPoses.size}套)", fontSize = 12.sp, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { selectedPoseIds.clear() },
                     enabled = !sd.busy,
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
                 ) {
-                    Text("全选推荐秒切 8 套", fontSize = 12.sp, maxLines = 1)
+                    Text("取消全选", fontSize = 12.sp, maxLines = 1)
                 }
             }
-
-            val recommendedPoses = SdAssetManager.OFFICIAL_POSE_PACKS.filter { it.recommended }
-            val extraPoses = SdAssetManager.OFFICIAL_POSE_PACKS.filter { !it.recommended }
-            val visiblePoses = if (showDetailPoses) SdAssetManager.OFFICIAL_POSE_PACKS else recommendedPoses
 
             visiblePoses.forEach { pack ->
                 val checked = selectedPoseIds[pack.id] == true
@@ -1456,14 +1496,16 @@ private fun SdAssetsContent(
                     }
                 }
             }
-            TextButton(
-                onClick = { showDetailPoses = !showDetailPoses },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(if (showDetailPoses) "收起高细节线稿系列（01–07）" else "展开更多：糖水片美姿 3 高细节线稿（${extraPoses.size} 套 · 单包 1.7MB）")
+            if (extraPoses.isNotEmpty() && recommendedPoses.isNotEmpty()) {
+                TextButton(
+                    onClick = { showDetailPoses = !showDetailPoses },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (showDetailPoses) "收起高细节大包（${extraPoses.size} 套）" else "展开更多：高细节线稿大包（${extraPoses.size} 套 · 单包约 1.7MB）")
+                }
             }
 
-            val chosenPoses = SdAssetManager.OFFICIAL_POSE_PACKS.filter { selectedPoseIds[it.id] == true }
+            val chosenPoses = catalog.poses.filter { selectedPoseIds[it.id] == true }
             Button(
                 onClick = { onInstallOnlineSdPacks(chosenPoses) },
                 enabled = connected && !sd.busy && chosenPoses.isNotEmpty(),
@@ -1478,10 +1520,10 @@ private fun SdAssetsContent(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
-                    Text("导入本地 .zppose/图", fontSize = 13.sp, maxLines = 1)
+                    Text("导入本地 .zppose/图/zip", fontSize = 13.sp, maxLines = 1)
                 }
                 OutlinedButton(
-                    onClick = { onOpenUrl(SdAssetManager.ZVP_SHARE_URL) },
+                    onClick = { onOpenUrl(SdAssetManager.ZVP_SHARE_URL + "#poses") },
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {

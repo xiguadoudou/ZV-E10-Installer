@@ -508,8 +508,22 @@ class SecurityGuardrailTest {
 
     @Test
     fun sdAssetManagerValidatesHeadersAndFallsBackAcrossMirrors() {
+        fun makeValidPose(count: Int = 5): ByteArray {
+            val b = ByteArray(64)
+            ("ZPPOS01".toByteArray(Charsets.US_ASCII) + byteArrayOf(0)).copyInto(b, 0)
+            val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+            bb.putInt(8, 1)      // version = 1
+            bb.putShort(12, count.toShort())
+            bb.putShort(14, 640) // width = 640
+            bb.putShort(16, 480) // height = 480
+            val crc = java.util.zip.CRC32().apply { update(b, 0, 28) }.value.toInt()
+            bb.putInt(28, crc)
+            return b
+        }
+
         val validLut = "ZPLOOK01".toByteArray(Charsets.US_ASCII) + ByteArray(64)
-        val validPose = ("ZPPOS01".toByteArray(Charsets.US_ASCII) + byteArrayOf(0)) + ByteArray(64)
+        val validPose = makeValidPose(15)
+        val badCrcPose = validPose.copyOf().apply { this[28] = (this[28].toInt() xor 0xff).toByte() }
         val validPng = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47) + ByteArray(64)
         val htmlErr = "<html><body>502 Bad Gateway</body></html>".toByteArray(Charsets.UTF_8)
 
@@ -518,7 +532,36 @@ class SecurityGuardrailTest {
         SdAssetManager.validateBytes(SdAssetKind.POSE, "demo.zppose", validPose)
         SdAssetManager.validateBytes(SdAssetKind.POSE, "demo.png", validPng)
 
-        // Corrupt / HTML / wrong extension rejected
+        // Browser/WeChat ".bin" renamed files auto-normalize to clean .zppose / .zplook via magic bytes
+        assertEquals("demo.zppose", SdAssetManager.validateAndNormalizeName(SdAssetKind.POSE, "demo.zppose.bin", validPose))
+        assertEquals("bundle.zppose", SdAssetManager.validateAndNormalizeName(SdAssetKind.POSE, "bundle.bin", validPose))
+        assertEquals("look.zplook", SdAssetManager.validateAndNormalizeName(SdAssetKind.LUT, "look.zplook.txt", validLut))
+
+        // ZIP extraction pulls valid .zppose and skips junk
+        val zipOut = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(zipOut).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("folder/new_pose.zppose.bin"))
+            zos.write(validPose)
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("__MACOSX/._new_pose.zppose"))
+            zos.write(htmlErr)
+            zos.closeEntry()
+        }
+        val extracted = SdAssetManager.extractAssetsFromZip(SdAssetKind.POSE, zipOut.toByteArray())
+        assertEquals(1, extracted.size)
+        assertEquals("new_pose.zppose", extracted.first().first)
+
+        // Bundled default_sd_assets.json parses cleanly with 18 live poses and zero deleted starter-* packs
+        val catalogRaw = java.io.File("src/main/assets/default_sd_assets.json").readText(Charsets.UTF_8)
+        val parsedCatalog = SdAssetManager.parseCatalogJson(catalogRaw, "测试清单")
+        assertTrue(parsedCatalog.poses.size >= 18)
+        assertTrue(parsedCatalog.poses.none { it.id.startsWith("starter-") })
+        assertTrue(parsedCatalog.luts.size >= 3)
+
+        // Corrupt / bad CRC32 / HTML / wrong extension rejected
+        org.junit.Assert.assertThrows(ReleaseProblem::class.java) {
+            SdAssetManager.validateBytes(SdAssetKind.POSE, "badcrc.zppose", badCrcPose)
+        }
         org.junit.Assert.assertThrows(ReleaseProblem::class.java) {
             SdAssetManager.validateBytes(SdAssetKind.LUT, "demo.zplook", htmlErr)
         }

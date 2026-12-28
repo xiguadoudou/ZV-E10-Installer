@@ -31,9 +31,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add manifest.json app/src/main/assets/default_manifest.json app/src/main/res/raw/plugin_releases.csv
+          git add manifest.json app/src/main/assets/default_manifest.json app/src/main/res/raw/plugin_releases.csv sd_assets_catalog.json app/src/main/assets/default_sd_assets.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore(sync): auto-sync upstream plugin catalog (${{ steps.check.outputs.tag }})"
+            git commit -m "chore(sync): auto-sync upstream catalog (${{ steps.check.outputs.tag }})"
             git push origin HEAD:main
           fi
 
@@ -46,7 +46,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
-          git add manifest.json app/src/main/assets/default_manifest.json app/src/main/res/raw/plugin_releases.csv
+          git add manifest.json app/src/main/assets/default_manifest.json app/src/main/res/raw/plugin_releases.csv sd_assets_catalog.json app/src/main/assets/default_sd_assets.json
           git commit -m "chore(manifest): review upstream rule changes (${{ steps.check.outputs.tag }})"
           git push -f origin "$BRANCH"
           gh pr create \

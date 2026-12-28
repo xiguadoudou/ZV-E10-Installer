@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
                 onPickSdRoot = ::pickSdRoot,
                 onRefreshSdFlags = model::refreshSdFlags,
                 onRefreshSdAssets = model::refreshSdAssets,
+                onRefreshSdCatalog = model::refreshSdCatalog,
                 onInstallOnlineSdPacks = model::installOnlineSdPacks,
                 onImportLocalLuts = ::pickLocalLuts,
                 onImportLocalPoses = ::pickLocalPoses,
@@ -332,11 +333,21 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openSdAssets() {
+        val app = getApplication<Application>()
         synchronized(lock) {
             if (ui.value.running) return
-            ui.value = ui.value.copy(showSdAssets = true, showSdTools = false)
+            val cur = ui.value.sdAssets
+            val initCatalog = if (cur.catalog.catalogVersion.isBlank()) {
+                SdAssetManager.loadBuiltInCatalog(app)
+            } else cur.catalog
+            ui.value = ui.value.copy(
+                showSdAssets = true,
+                showSdTools = false,
+                sdAssets = cur.copy(catalog = initCatalog)
+            )
         }
         refreshSdAssets()
+        refreshSdCatalog()
     }
 
     fun closeSdAssets() {
@@ -345,8 +356,32 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun refreshSdCatalog() {
+        if (ui.value.sdAssets.catalogLoading) return
+        val app = getApplication<Application>()
+        val dlMode = ui.value.downloadMode
+        val customMirror = ui.value.customMirror
+        synchronized(lock) {
+            ui.value = ui.value.copy(sdAssets = ui.value.sdAssets.copy(catalogLoading = true))
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val latest = runCatching {
+                SdAssetManager.fetchLatestCatalog(app, dlMode, customMirror)
+            }.getOrElse { SdAssetManager.loadBuiltInCatalog(app) }
+            synchronized(lock) {
+                ui.value = ui.value.copy(
+                    sdAssets = ui.value.sdAssets.copy(
+                        catalog = latest,
+                        catalogLoading = false
+                    )
+                )
+            }
+        }
+    }
+
     fun onSdTreeSelected(uri: Uri) {
         val app = getApplication<Application>()
+        val catalog = ui.value.sdAssets.catalog
         viewModelScope.launch(Dispatchers.IO) {
             val flagStatus = runCatching {
                 SdCardTools.inspectRoot(app, uri, statusMessage = "已连接 SD 卡根目录，请选择下方操作。")
@@ -354,12 +389,18 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                 SdFlagStatus(treeUri = uri, statusMessage = "无法读取所选目录：${e.message ?: "权限失效"}", isError = true)
             }
             val assetStatus = runCatching {
-                SdAssetManager.inspectSdAssets(app, uri, statusMessage = "已连接相机 SD 卡，可以写入滤镜包与姿势线稿。")
+                SdAssetManager.inspectSdAssets(app, uri, catalog, statusMessage = "已连接相机 SD 卡，可以写入滤镜包与姿势线稿。")
             }.getOrElse { e ->
-                SdAssetsState(treeUri = uri, statusMessage = "无法读取 SD 卡素材目录：${e.message ?: "权限失效"}", isError = true)
+                SdAssetsState(treeUri = uri, catalog = catalog, statusMessage = "无法读取 SD 卡素材目录：${e.message ?: "权限失效"}", isError = true)
             }
             synchronized(lock) {
-                ui.value = ui.value.copy(sdFlags = flagStatus, sdAssets = assetStatus)
+                ui.value = ui.value.copy(
+                    sdFlags = flagStatus,
+                    sdAssets = assetStatus.copy(
+                        catalog = ui.value.sdAssets.catalog,
+                        catalogLoading = ui.value.sdAssets.catalogLoading
+                    )
+                )
             }
         }
     }
@@ -368,13 +409,19 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
         val uri = ui.value.sdAssets.treeUri ?: ui.value.sdFlags.treeUri ?: return
         val app = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
+            val curCatalog = ui.value.sdAssets.catalog
             val status = runCatching {
-                SdAssetManager.inspectSdAssets(app, uri)
+                SdAssetManager.inspectSdAssets(app, uri, curCatalog)
             }.getOrElse {
-                SdAssetsState(statusMessage = "原 SD 卡目录授权已失效或已拔出，请重新选择相机 SD 卡根目录。", isError = true)
+                SdAssetsState(catalog = curCatalog, statusMessage = "原 SD 卡目录授权已失效或已拔出，请重新选择相机 SD 卡根目录。", isError = true)
             }
             synchronized(lock) {
-                ui.value = ui.value.copy(sdAssets = status)
+                ui.value = ui.value.copy(
+                    sdAssets = status.copy(
+                        catalog = ui.value.sdAssets.catalog,
+                        catalogLoading = ui.value.sdAssets.catalogLoading
+                    )
+                )
             }
         }
     }
@@ -416,21 +463,33 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                     failed.add("${pack.title}：${e.message ?: "失败"}")
                 }
             }
+            val curCatalog = ui.value.sdAssets.catalog
+            val refreshedBase = runCatching {
+                SdAssetManager.inspectSdAssets(app, uri, curCatalog)
+            }.getOrNull()
+            val bundleCount = refreshedBase?.installedPoses?.count { it.name.lowercase().endsWith(".zppose") } ?: 0
             val msg = buildString {
                 if (succeeded.isNotEmpty()) append("写入成功（${succeeded.size}/${packs.size}）：${succeeded.joinToString("、")}。")
+                if (packs.any { it.kind == SdAssetKind.POSE } && bundleCount > SdAssetManager.MAX_CAMERA_POSE_BUNDLES) {
+                    append("\n⚠️ 当前 /ZVP/POSES/ 已有 $bundleCount 个 .zppose 包，相机最多识别 ${SdAssetManager.MAX_CAMERA_POSE_BUNDLES} 个，请删除多余包。")
+                }
                 if (failed.isNotEmpty()) {
                     if (isNotEmpty()) append("\n")
                     append("写入失败：${failed.joinToString("；")}")
                 }
                 if (succeeded.isNotEmpty()) append("\n完成后请先在手机安全弹出 SD 卡再拔线。")
             }
-            val refreshed = runCatching {
-                SdAssetManager.inspectSdAssets(app, uri, statusMessage = msg, isError = succeeded.isEmpty() && failed.isNotEmpty())
-            }.getOrElse {
-                ui.value.sdAssets.copy(busy = false, progressText = "", statusMessage = msg, isError = true)
-            }
+            val refreshed = refreshedBase?.copy(
+                statusMessage = msg,
+                isError = succeeded.isEmpty() && failed.isNotEmpty()
+            ) ?: ui.value.sdAssets.copy(busy = false, progressText = "", statusMessage = msg, isError = true)
             synchronized(lock) {
-                ui.value = ui.value.copy(sdAssets = refreshed)
+                ui.value = ui.value.copy(
+                    sdAssets = refreshed.copy(
+                        catalog = ui.value.sdAssets.catalog,
+                        catalogLoading = ui.value.sdAssets.catalogLoading
+                    )
+                )
             }
         }
     }
@@ -448,13 +507,19 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
                     )
                 )
             }
+            val curCatalog = ui.value.sdAssets.catalog
             val status = runCatching {
-                SdAssetManager.importLocalUrisToSd(app, treeUri, kind, uris)
+                SdAssetManager.importLocalUrisToSd(app, treeUri, kind, uris, curCatalog)
             }.getOrElse { e ->
                 ui.value.sdAssets.copy(busy = false, progressText = "", statusMessage = e.message ?: "导入失败", isError = true)
             }
             synchronized(lock) {
-                ui.value = ui.value.copy(sdAssets = status)
+                ui.value = ui.value.copy(
+                    sdAssets = status.copy(
+                        catalog = ui.value.sdAssets.catalog,
+                        catalogLoading = ui.value.sdAssets.catalogLoading
+                    )
+                )
             }
         }
     }
@@ -464,13 +529,19 @@ class CheckModel(app: Application) : AndroidViewModel(app) {
         if (ui.value.sdAssets.busy) return
         val app = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
+            val curCatalog = ui.value.sdAssets.catalog
             val status = runCatching {
-                SdAssetManager.deleteStoredItem(app, treeUri, item)
+                SdAssetManager.deleteStoredItem(app, treeUri, item, curCatalog)
             }.getOrElse { e ->
                 ui.value.sdAssets.copy(busy = false, statusMessage = e.message ?: "删除失败", isError = true)
             }
             synchronized(lock) {
-                ui.value = ui.value.copy(sdAssets = status)
+                ui.value = ui.value.copy(
+                    sdAssets = status.copy(
+                        catalog = ui.value.sdAssets.catalog,
+                        catalogLoading = ui.value.sdAssets.catalogLoading
+                    )
+                )
             }
         }
     }
