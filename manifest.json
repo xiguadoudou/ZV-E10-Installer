@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "manifest_version": "2026.12.28.1",
+  "manifest_version": "2026.12.28.2",
   "upstream_repo": "nolan2628/ZVE10-Plugin",
-  "latest_observed_plugin": "v1.1.3",
+  "latest_observed_plugin": "v1.1.4",
   "supported_plugin_major": 1,
   "supported_plugin_range": "v1.x",
   "asset_name": "libzve10plugin-full-zh.so",

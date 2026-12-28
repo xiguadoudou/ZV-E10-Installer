@@ -1,35 +1,25 @@
 {
   "schema_version": 1,
-  "catalog_version": "2026.12.28.1",
+  "catalog_version": "2026.12.28.2",
   "luts": [
-    {
-      "id": "lut-vlog-alchemy",
-      "title": "Vlog 炼金术精选（11 款）",
-      "subtitle": "上游官方附加滤镜包（Leica / 胶片 / 日系通透等）",
-      "file_name": "zvp_vlog_alchemy_11.zplook",
-      "raw_url": "https://raw.githubusercontent.com/nolan2628/ZVE10-Plugin/main/assets/lut/zvp_vlog_alchemy_11.zplook",
-      "size_bytes": 29244,
-      "size_label": "29 KB",
-      "recommended": true
-    },
     {
       "id": "lut-default-v2",
       "title": "官方默认 V2 完整包（56 款）",
       "subtitle": "新版标定全系 56 款（索尼/富士/理光/松下/宾得/莱卡/ARRI/哈苏）",
       "file_name": "zvp_default.zplook",
       "raw_url": "https://raw.githubusercontent.com/nolan2628/ZVE10-Plugin/main/assets/lut/zvp_default.zplook",
-      "size_bytes": 177980,
-      "size_label": "174 KB",
+      "size_bytes": 180636,
+      "size_label": "176 KB",
       "recommended": false
     },
     {
-      "id": "lut-classic-v1",
-      "title": "官方经典 V1 完整包（56 款）",
-      "subtitle": "经典 V1 风格 56 款（精简版若裁剪 V1 可通过 SD 热加载）",
-      "file_name": "zvp_v1.zplook",
-      "raw_url": "https://raw.githubusercontent.com/nolan2628/ZVE10-Plugin/main/assets/lut/zvp_v1.zplook",
-      "size_bytes": 145852,
-      "size_label": "142 KB",
+      "id": "lut-zvp_v1fuji",
+      "title": "zvp_v1fuji",
+      "subtitle": "上游官方滤镜包",
+      "file_name": "zvp_v1fuji.zplook",
+      "raw_url": "https://raw.githubusercontent.com/nolan2628/ZVE10-Plugin/main/assets/lut/zvp_v1fuji.zplook",
+      "size_bytes": 28672,
+      "size_label": "28 KB",
       "recommended": false
     },
     {
@@ -58,14 +48,14 @@
     },
     {
       "id": "tangshuipian-feisty",
-      "title": "飒爽御姐姿势（16 姿）",
-      "subtitle": "Custom · 适合御姐风格的人像姿势 · ≤512KB RAM 秒切",
+      "title": "tangshuipian-feisty（16 姿）",
+      "subtitle": "上游 ZVP-Share 姿势线稿包 · ≤512KB RAM 秒切",
       "file_name": "tangshuipian-feisty.zppose",
       "raw_url": "https://raw.githubusercontent.com/nolan2628/ZVP-Share/main/poses/tangshuipian-feisty/bundle.zppose",
       "size_bytes": 166934,
       "size_label": "163 KB",
       "view_count": 16,
-      "category": "Custom",
+      "category": "姿势",
       "recommended": true
     },
     {
@@ -106,26 +96,26 @@
     },
     {
       "id": "tangshuipian-mannequin-02",
-      "title": "糖水片美姿3 极简素体线稿 02（2124–2246）（50 姿）",
-      "subtitle": "Full · 糖水片美姿3 极简素体线稿系列第 2 包（编号 2124–2246，共 50 个站姿全身竖拍视… · ≤512KB RAM 秒切",
+      "title": "tangshuipian-mannequin-02（50 姿）",
+      "subtitle": "上游 ZVP-Share 姿势线稿包 · ≤512KB RAM 秒切",
       "file_name": "tangshuipian-mannequin-02.zppose",
       "raw_url": "https://raw.githubusercontent.com/nolan2628/ZVP-Share/main/poses/tangshuipian-mannequin-02/bundle.zppose",
       "size_bytes": 312513,
       "size_label": "305 KB",
       "view_count": 50,
-      "category": "Full",
+      "category": "姿势",
       "recommended": true
     },
     {
       "id": "tangshuipian-shinei-full",
-      "title": "室内全身（30 姿）",
-      "subtitle": "Full · 室内全身姿势 · ≤512KB RAM 秒切",
+      "title": "tangshuipian-shinei-full",
+      "subtitle": "上游 ZVP-Share 姿势线稿包 · ≤512KB RAM 秒切",
       "file_name": "tangshuipian-shinei-full.zppose",
       "raw_url": "https://raw.githubusercontent.com/nolan2628/ZVP-Share/main/poses/tangshuipian-shinei-full/bundle.zppose",
       "size_bytes": 289756,
       "size_label": "283 KB",
-      "view_count": 30,
-      "category": "Full",
+      "view_count": 0,
+      "category": "姿势",
       "recommended": true
     },
     {
@@ -154,26 +144,26 @@
     },
     {
       "id": "tangshuipian-summer",
-      "title": "室外夏天拍照姿势（23 姿）",
+      "title": "室外夏天拍照姿势",
       "subtitle": "Custom · 户外夏季拍照姿势 · ≤512KB RAM 秒切",
       "file_name": "tangshuipian-summer.zppose",
       "raw_url": "https://raw.githubusercontent.com/nolan2628/ZVP-Share/main/poses/tangshuipian-summer/bundle.zppose",
       "size_bytes": 272118,
       "size_label": "266 KB",
-      "view_count": 23,
+      "view_count": 0,
       "category": "Custom",
       "recommended": true
     },
     {
       "id": "tangshuipian-winter",
-      "title": "室外冬天雪景姿势（18 姿）",
-      "subtitle": "Custom · 室外雪景姿势，适合近距离姿势 · ≤512KB RAM 秒切",
+      "title": "tangshuipian-winter（18 姿）",
+      "subtitle": "上游 ZVP-Share 姿势线稿包 · ≤512KB RAM 秒切",
       "file_name": "tangshuipian-winter.zppose",
       "raw_url": "https://raw.githubusercontent.com/nolan2628/ZVP-Share/main/poses/tangshuipian-winter/bundle.zppose",
       "size_bytes": 180871,
       "size_label": "177 KB",
       "view_count": 18,
-      "category": "Custom",
+      "category": "姿势",
       "recommended": true
     },
     {
@@ -190,25 +180,25 @@
     },
     {
       "id": "tangshuipian-meizi3-02",
-      "title": "糖水片美姿3 线稿 02（2136–2289）（154 姿）",
-      "subtitle": "Custom · 糖水片美姿3 高细节人物线稿系列第 2 包（编号 2136–2289，共 154 个竖拍视角） · 高细节大包（按需读取）",
+      "title": "tangshuipian-meizi3-02（154 姿）",
+      "subtitle": "上游 ZVP-Share 姿势线稿包 · 高细节大包（按需读取）",
       "file_name": "tangshuipian-meizi3-02.zppose",
       "raw_url": "https://raw.githubusercontent.com/nolan2628/ZVP-Share/main/poses/tangshuipian-meizi3-02/bundle.zppose",
       "size_bytes": 1805227,
       "size_label": "1.72 MB",
       "view_count": 154,
-      "category": "Custom",
+      "category": "姿势",
       "recommended": false
     },
     {
       "id": "tangshuipian-meizi3-03",
-      "title": "糖水片美姿3 线稿 03（2290–2427）（138 姿）",
+      "title": "糖水片美姿3 线稿 03（2290–2427）",
       "subtitle": "Custom · 糖水片美姿3 高细节人物线稿系列第 3 包（编号 2290–2427，共 138 个竖拍视角） · 高细节大包（按需读取）",
       "file_name": "tangshuipian-meizi3-03.zppose",
       "raw_url": "https://raw.githubusercontent.com/nolan2628/ZVP-Share/main/poses/tangshuipian-meizi3-03/bundle.zppose",
       "size_bytes": 1814528,
       "size_label": "1.73 MB",
-      "view_count": 138,
+      "view_count": 0,
       "category": "Custom",
       "recommended": false
     },
@@ -238,14 +228,14 @@
     },
     {
       "id": "tangshuipian-meizi3-06",
-      "title": "糖水片美姿3 线稿 06（2711–2861）（151 姿）",
-      "subtitle": "Custom · 糖水片美姿3 高细节人物线稿系列第 6 包（编号 2711–2861，共 151 个竖拍视角） · 高细节大包（按需读取）",
+      "title": "tangshuipian-meizi3-06（151 姿）",
+      "subtitle": "上游 ZVP-Share 姿势线稿包 · 高细节大包（按需读取）",
       "file_name": "tangshuipian-meizi3-06.zppose",
       "raw_url": "https://raw.githubusercontent.com/nolan2628/ZVP-Share/main/poses/tangshuipian-meizi3-06/bundle.zppose",
       "size_bytes": 1801805,
       "size_label": "1.72 MB",
       "view_count": 151,
-      "category": "Custom",
+      "category": "姿势",
       "recommended": false
     },
     {
