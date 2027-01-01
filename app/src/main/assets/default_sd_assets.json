@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_version": "2026.12.31.2",
+  "catalog_version": "2027.01.01.1",
   "luts": [
     {
       "id": "lut-default-v2",
@@ -21,16 +21,6 @@
       "size_bytes": 28672,
       "size_label": "28 KB",
       "recommended": false
-    },
-    {
-      "id": "lut-community-all",
-      "title": "ZVP-Share 社区精选合集（23 款）",
-      "subtitle": "上游社区滤镜实时汇总包（电影感 / 胶片 / 人像）",
-      "file_name": "zve10_community_all.zplook",
-      "raw_url": "https://nolan2628.github.io/ZVP-Share/bundles/zve10_community_all.zplook",
-      "size_bytes": 59920,
-      "size_label": "59 KB",
-      "recommended": true
     }
   ],
   "poses": [
